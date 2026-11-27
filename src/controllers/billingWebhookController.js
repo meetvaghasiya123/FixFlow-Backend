@@ -37,31 +37,3 @@ export const handleRazorpayWebhook = async (req, res) => {
     });
   }
 };
-
-// import { processRazorpayWebhook } from "../services/billingWebhookService.js";
-
-// export const handleRazorpayWebhook = async (req, res) => {
-//   try {
-//     const result = await processRazorpayWebhook({
-//       rawBody: req.body,
-//       signature: req.get("x-razorpay-signature"),
-//       eventId: req.get("x-razorpay-event-id"),
-//     });
-
-//     return res.status(200).json({
-//       received: true,
-//       ...result,
-//     });
-//   } catch (error) {
-//     const statusCode = error.statusCode === 400 ? 400 : 500;
-
-//     // Avoid returning internal billing details to the payment provider.
-//     return res.status(statusCode).json({
-//       received: false,
-//       error:
-//         statusCode === 400
-//           ? (error.code ?? "INVALID_WEBHOOK")
-//           : "WEBHOOK_PROCESSING_FAILED",
-//     });
-//   }
-// };

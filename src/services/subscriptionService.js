@@ -114,32 +114,18 @@ const isCurrentSubscriptionPeriod = (subscription, invoice) => {
   );
 };
 
-/**
- * Returns the currently available subscription plans.
- */
 export const listActivePlans = async () => {
   return SubscriptionPlan.find({ isActive: true })
     .sort({ sortOrder: 1, pricePaise: 1 })
     .lean();
 };
 
-/**
- * Returns the company's current subscription.
- */
 export const getCurrentSubscription = async ({ companyId }) => {
   const company = requireCompany(companyId);
 
   return CompanySubscription.findOne({ company }).populate("plan").lean();
 };
 
-/**
- * Creates a one-time Razorpay checkout order.
- *
- * Important:
- * - Creating an order does not activate a subscription.
- * - The subscription is activated only after payment verification.
- * - This is not automatic recurring billing.
- */
 export const createSubscriptionCheckout = async ({
   companyId,
   userId,
@@ -278,6 +264,20 @@ export const createSubscriptionCheckout = async ({
         session,
       );
 
+      // if (!subscription) {
+      //   [subscription] = await CompanySubscription.create(
+      //     [
+      //       {
+      //         company,
+      //         plan: plan._id,
+      //         status: "PAST_DUE",
+      //         currentPeriodStart: periodStart,
+      //         currentPeriodEnd: periodEnd,
+      //       },
+      //     ],
+      //     { session },
+      //   );
+      // }
       if (!subscription) {
         [subscription] = await CompanySubscription.create(
           [
@@ -285,6 +285,7 @@ export const createSubscriptionCheckout = async ({
               company,
               plan: plan._id,
               status: "PAST_DUE",
+              provider: "RAZORPAY",
               currentPeriodStart: periodStart,
               currentPeriodEnd: periodEnd,
             },
@@ -336,12 +337,6 @@ export const createSubscriptionCheckout = async ({
   };
 };
 
-/**
- * Verifies the Razorpay checkout signature and payment.
- *
- * The invoice is marked PAID only after the provider confirms a captured
- * payment matching the invoice's order, amount and currency.
- */
 export const verifySubscriptionCheckout = async ({
   companyId,
   userId,
@@ -532,10 +527,6 @@ export const verifySubscriptionCheckout = async ({
           "PAYMENT_ID_MISMATCH",
         );
       }
-
-      // Do not allow an older invoice to overwrite a newer subscription
-      // period. A paid invoice can be retained in history without replacing
-      // the currently applied subscription period.
       const subscriptionUpdate = await CompanySubscription.findOneAndUpdate(
         {
           _id: invoice.subscription,
@@ -548,6 +539,7 @@ export const verifySubscriptionCheckout = async ({
         },
         {
           $set: {
+            provider: "RAZORPAY",
             plan: invoice.plan,
             status: "ACTIVE",
             currentPeriodStart: invoice.periodStart,
@@ -588,8 +580,6 @@ export const verifySubscriptionCheckout = async ({
         return;
       }
 
-      // A newer subscription period may have been applied by a different
-      // checkout verification or a webhook. Do not overwrite it.
       const latestSubscription = await CompanySubscription.findOne({
         _id: invoice.subscription,
         company,
@@ -631,9 +621,6 @@ export const verifySubscriptionCheckout = async ({
   return result;
 };
 
-/**
- * Returns paginated billing history for a company.
- */
 export const listBillingHistory = async ({
   companyId,
   page = 1,
@@ -678,851 +665,143 @@ export const listBillingHistory = async ({
   };
 };
 
-// import crypto from "node:crypto";
-// import mongoose from "mongoose";
-
-// import SubscriptionPlan from "../models/SubscriptionPlan.js";
-// import CompanySubscription from "../models/CompanySubscription.js";
-// import BillingInvoice from "../models/BillingInvoice.js";
-// import Company from "../models/Company.js";
-// import AppError from "../utils/AppError.js";
-
-// import {
-//   createRazorpayOrder,
-//   verifyCheckoutSignature,
-//   fetchRazorpayPayment,
-// } from "./razorpayService.js";
-
-// const fail = (message, statusCode, code) => {
-//   throw new AppError(message, { statusCode, code });
-// };
-
-// const requireCompany = (companyId) => {
-//   if (!mongoose.isValidObjectId(companyId)) {
-//     fail("An active company is required.", 400, "INVALID_COMPANY");
-//   }
-
-//   return new mongoose.Types.ObjectId(companyId);
-// };
-
-// const requireObjectId = (value, message, code) => {
-//   if (!mongoose.isValidObjectId(value)) {
-//     fail(message, 400, code);
-//   }
-
-//   return new mongoose.Types.ObjectId(value);
-// };
-
-// const addBillingPeriod = (date, interval) => {
-//   const result = new Date(date);
-
-//   if (interval === "YEARLY") {
-//     const day = result.getUTCDate();
-//     result.setUTCDate(1);
-//     result.setUTCFullYear(result.getUTCFullYear() + 1);
-//     result.setUTCDate(
-//       Math.min(
-//         day,
-//         new Date(
-//           Date.UTC(result.getUTCFullYear(), result.getUTCMonth() + 1, 0),
-//         ).getUTCDate(),
-//       ),
-//     );
-//   } else if (interval === "MONTHLY") {
-//     const day = result.getUTCDate();
-//     result.setUTCDate(1);
-//     result.setUTCMonth(result.getUTCMonth() + 1);
-//     result.setUTCDate(
-//       Math.min(
-//         day,
-//         new Date(
-//           Date.UTC(result.getUTCFullYear(), result.getUTCMonth() + 1, 0),
-//         ).getUTCDate(),
-//       ),
-//     );
-//   } else {
-//     fail("Unsupported billing interval.", 400, "INVALID_BILLING_INTERVAL");
-//   }
-
-//   return result;
-// };
-
-// const getKeyId = () => {
-//   // Use the validated configuration object used by the Razorpay service.
-//   // The environment variable is retained here for compatibility with your
-//   // existing checkout response.
-//   return process.env.RAZORPAY_KEY_ID;
-// };
-
-// export const listActivePlans = async () => {
-//   return SubscriptionPlan.find({ isActive: true })
-//     .select("-__v")
-//     .sort({ sortOrder: 1, pricePaise: 1 })
-//     .lean();
-// };
-
-// export const getCurrentSubscription = async ({ companyId }) => {
-//   const company = requireCompany(companyId);
-
-//   return CompanySubscription.findOne({ company }).populate("plan").lean();
-// };
-
-// export const createSubscriptionCheckout = async ({
-//   companyId,
-//   userId,
-//   planId,
-// }) => {
-//   const companyObjectId = requireCompany(companyId);
-//   requireObjectId(userId, "A valid user is required.", "INVALID_USER_ID");
-
-//   const safePlanId = requireObjectId(
-//     planId,
-//     "Invalid subscription plan.",
-//     "INVALID_PLAN_ID",
-//   );
-
-//   const [company, plan, existing] = await Promise.all([
-//     Company.findById(companyObjectId).select("_id status platformStatus"),
-//     SubscriptionPlan.findOne({
-//       _id: safePlanId,
-//       isActive: true,
-//     }),
-//     CompanySubscription.findOne({ company: companyObjectId }),
-//   ]);
-
-//   if (
-//     !company ||
-//     company.status !== "ACTIVE" ||
-//     company.platformStatus === "SUSPENDED"
-//   ) {
-//     fail(
-//       "The company is not eligible for billing.",
-//       403,
-//       "COMPANY_NOT_ELIGIBLE",
-//     );
-//   }
-
-//   if (!plan) {
-//     fail("Subscription plan not found.", 404, "PLAN_NOT_FOUND");
-//   }
-
-//   if (
-//     !Number.isSafeInteger(plan.pricePaise) ||
-//     plan.pricePaise <= 0 ||
-//     plan.currency !== "INR"
-//   ) {
-//     fail(
-//       "This plan cannot be purchased at its current price.",
-//       400,
-//       "INVALID_PLAN_PRICE",
-//     );
-//   }
-
-//   if (
-//     existing &&
-//     ["ACTIVE", "TRIALING"].includes(existing.status) &&
-//     existing.currentPeriodEnd > new Date() &&
-//     String(existing.plan) === String(plan._id)
-//   ) {
-//     fail(
-//       "This company already has an active subscription to this plan.",
-//       409,
-//       "SUBSCRIPTION_ALREADY_ACTIVE",
-//     );
-//   }
-
-//   // Create the external order before writing the invoice. If the database
-//   // transaction fails, the unused Razorpay order cannot activate a subscription.
-//   const receipt = `ff_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`;
-
-//   const order = await createRazorpayOrder({
-//     amountPaise: plan.pricePaise,
-//     receipt,
-//   });
-
-//   const now = new Date();
-//   const periodEnd = addBillingPeriod(now, plan.billingInterval);
-
-//   // Do not grant another trial just because a company changes plans.
-//   // A trial is created only for a company that has no subscription record.
-//   const trialEndsAt =
-//     !existing && plan.trialDays > 0
-//       ? new Date(now.getTime() + plan.trialDays * 24 * 60 * 60 * 1000)
-//       : undefined;
-
-//   const session = await mongoose.startSession();
-
-//   try {
-//     await session.withTransaction(async () => {
-//       let subscription = await CompanySubscription.findOne({
-//         company: companyObjectId,
-//       }).session(session);
-
-//       if (!subscription) {
-//         // A pending subscription record is necessary because invoices reference it.
-//         // It must not be treated as paid access.
-//         const [created] = await CompanySubscription.create(
-//           [
-//             {
-//               company: companyObjectId,
-//               plan: plan._id,
-//               status: "PAST_DUE",
-//               provider: "RAZORPAY",
-//               currentPeriodStart: now,
-//               currentPeriodEnd: periodEnd,
-//               trialEndsAt: undefined,
-//               cancelAtPeriodEnd: false,
-//             },
-//           ],
-//           { session },
-//         );
-
-//         subscription = created;
-//       }
-
-//       // Existing subscription plan, status, and dates remain unchanged until
-//       // payment is verified. BillingInvoice must contain a `plan` ObjectId field.
-//       await BillingInvoice.create(
-//         [
-//           {
-//             company: companyObjectId,
-//             subscription: subscription._id,
-//             plan: plan._id,
-//             invoiceNumber: `FF-${order.id}`,
-//             providerOrderId: order.id,
-//             planName: plan.name,
-//             amountPaise: plan.pricePaise,
-//             currency: plan.currency,
-//             status: "PENDING",
-//             periodStart: now,
-//             periodEnd,
-//           },
-//         ],
-//         { session },
-//       );
-//     });
-//   } catch (error) {
-//     // A concurrent request may have created the unique company subscription.
-//     if (error?.code === 11000) {
-//       fail(
-//         "A subscription checkout is being created for this company. Please retry.",
-//         409,
-//         "SUBSCRIPTION_CHECKOUT_CONFLICT",
-//       );
-//     }
-
-//     throw error;
-//   } finally {
-//     await session.endSession();
-//   }
-
-//   return {
-//     orderId: order.id,
-//     amountPaise: order.amount,
-//     currency: order.currency,
-//     keyId: getKeyId(),
-//     plan: {
-//       id: String(plan._id),
-//       name: plan.name,
-//       billingInterval: plan.billingInterval,
-//     },
-//   };
-// };
-
-// export const verifySubscriptionCheckout = async ({
-//   companyId,
-//   planId,
-//   orderId,
-//   paymentId,
-//   signature,
-// }) => {
-//   const company = requireCompany(companyId);
-
-//   requireObjectId(planId, "Invalid subscription plan.", "INVALID_PLAN_ID");
-
-//   if (
-//     typeof orderId !== "string" ||
-//     !orderId.trim() ||
-//     typeof paymentId !== "string" ||
-//     !paymentId.trim() ||
-//     typeof signature !== "string" ||
-//     !signature.trim()
-//   ) {
-//     fail(
-//       "Valid payment verification details are required.",
-//       400,
-//       "INVALID_PAYMENT_DETAILS",
-//     );
-//   }
-
-//   const safeOrderId = orderId.trim();
-//   const safePaymentId = paymentId.trim();
-
-//   if (
-//     !verifyCheckoutSignature({
-//       orderId: safeOrderId,
-//       paymentId: safePaymentId,
-//       signature,
-//     })
-//   ) {
-//     fail(
-//       "Payment signature verification failed.",
-//       400,
-//       "INVALID_PAYMENT_SIGNATURE",
-//     );
-//   }
-
-//   // Fetch payment from Razorpay. Never trust client-submitted amount or status.
-//   const payment = await fetchRazorpayPayment(safePaymentId);
-
-//   if (payment.order_id !== safeOrderId || payment.currency !== "INR") {
-//     fail(
-//       "Payment details do not match the checkout order.",
-//       400,
-//       "PAYMENT_DETAILS_MISMATCH",
-//     );
-//   }
-
-//   if (payment.status !== "captured") {
-//     fail(
-//       "Payment has not been captured. Please wait for confirmation.",
-//       409,
-//       "PAYMENT_NOT_CAPTURED",
-//     );
-//   }
-
-//   const invoice = await BillingInvoice.findOne({
-//     company,
-//     providerOrderId: safeOrderId,
-//   }).lean();
-
-//   if (!invoice) {
-//     fail("Billing order not found.", 404, "BILLING_ORDER_NOT_FOUND");
-//   }
-
-//   if (
-//     !invoice.plan ||
-//     String(invoice.plan) !== String(planId) ||
-//     payment.amount !== invoice.amountPaise ||
-//     payment.currency !== invoice.currency
-//   ) {
-//     fail(
-//       "Payment details do not match the billing invoice.",
-//       400,
-//       "PAYMENT_DETAILS_MISMATCH",
-//     );
-//   }
-
-//   // Idempotent retry: if this exact payment already completed this invoice,
-//   // return success without extending the billing period again.
-//   if (invoice.status === "PAID") {
-//     if (invoice.providerPaymentId === safePaymentId) {
-//       const current = await CompanySubscription.findOne({
-//         _id: invoice.subscription,
-//         company,
-//       }).lean();
-
-//       return {
-//         paymentId: safePaymentId,
-//         subscriptionStatus: current?.status ?? "ACTIVE",
-//       };
-//     }
-
-//     fail(
-//       "This invoice has already been paid with a different payment.",
-//       409,
-//       "BILLING_INVOICE_ALREADY_PAID",
-//     );
-//   }
-
-//   if (invoice.status !== "PENDING") {
-//     fail(
-//       "This billing invoice cannot be paid in its current state.",
-//       409,
-//       "BILLING_INVOICE_NOT_PAYABLE",
-//     );
-//   }
-
-//   const session = await mongoose.startSession();
-
-//   try {
-//     await session.withTransaction(async () => {
-//       const updatedInvoice = await BillingInvoice.findOneAndUpdate(
-//         {
-//           _id: invoice._id,
-//           company,
-//           status: "PENDING",
-//           providerOrderId: safeOrderId,
-//         },
-//         {
-//           $set: {
-//             providerPaymentId: safePaymentId,
-//             status: "PAID",
-//             paidAt: new Date(),
-//           },
-//         },
-//         {
-//           new: true,
-//           runValidators: true,
-//           session,
-//         },
-//       );
-
-//       if (!updatedInvoice) {
-//         const currentInvoice = await BillingInvoice.findOne({
-//           _id: invoice._id,
-//           company,
-//         }).session(session);
-
-//         if (
-//           currentInvoice?.status === "PAID" &&
-//           currentInvoice.providerPaymentId === safePaymentId
-//         ) {
-//           return;
-//         }
-
-//         fail(
-//           "Billing invoice was already processed or changed.",
-//           409,
-//           "BILLING_INVOICE_ALREADY_PROCESSED",
-//         );
-//       }
-
-//       const updatedSubscription = await CompanySubscription.findOneAndUpdate(
-//         {
-//           _id: invoice.subscription,
-//           company,
-//         },
-//         {
-//           $set: {
-//             plan: invoice.plan,
-//             status: "ACTIVE",
-//             lastPaymentAt: new Date(),
-//             currentPeriodStart: invoice.periodStart,
-//             currentPeriodEnd: invoice.periodEnd,
-//             trialEndsAt: undefined,
-//             cancelAtPeriodEnd: false,
-//             cancelledAt: undefined,
-//             endedAt: undefined,
-//           },
-//         },
-//         {
-//           new: true,
-//           runValidators: true,
-//           session,
-//         },
-//       );
-
-//       if (!updatedSubscription) {
-//         fail(
-//           "Subscription record was not found for this invoice.",
-//           409,
-//           "SUBSCRIPTION_NOT_FOUND",
-//         );
-//       }
-//     });
-//   } finally {
-//     await session.endSession();
-//   }
-
-//   return {
-//     paymentId: safePaymentId,
-//     subscriptionStatus: "ACTIVE",
-//   };
-// };
-
-// export const listBillingHistory = async ({ companyId, query = {} }) => {
-//   const company = requireCompany(companyId);
-
-//   const page = Number(query.page ?? 1);
-//   const limit = Number(query.limit ?? 25);
-
-//   if (
-//     !Number.isSafeInteger(page) ||
-//     page < 1 ||
-//     !Number.isSafeInteger(limit) ||
-//     limit < 1 ||
-//     limit > 100
-//   ) {
-//     fail("Invalid billing history pagination.", 400, "INVALID_PAGINATION");
-//   }
-
-//   const [items, total] = await Promise.all([
-//     BillingInvoice.find({ company })
-//       .sort({ createdAt: -1, _id: -1 })
-//       .skip((page - 1) * limit)
-//       .limit(limit)
-//       .lean(),
-
-//     BillingInvoice.countDocuments({ company }),
-//   ]);
-
-//   return {
-//     items,
-//     pagination: {
-//       page,
-//       limit,
-//       total,
-//       totalPages: Math.ceil(total / limit),
-//     },
-//   };
-// };
-
-// // import crypto from "node:crypto";
-// // import mongoose from "mongoose";
-
-// // import SubscriptionPlan from "../models/SubscriptionPlan.js";
-// // import CompanySubscription from "../models/CompanySubscription.js";
-// // import BillingInvoice from "../models/BillingInvoice.js";
-// // import Company from "../models/Company.js";
-// // import AppError from "../utils/AppError.js";
-
-// // import {
-// //   createRazorpayOrder,
-// //   verifyCheckoutSignature,
-// //   fetchRazorpayPayment,
-// // } from "./razorpayService.js";
-
-// // const fail = (message, statusCode, code) => {
-// //   throw new AppError(message, { statusCode, code });
-// // };
-
-// // const requireCompany = (companyId) => {
-// //   if (!mongoose.isValidObjectId(companyId)) {
-// //     fail("An active company is required.", 400, "INVALID_COMPANY");
-// //   }
-
-// //   return new mongoose.Types.ObjectId(companyId);
-// // };
-
-// // const addBillingPeriod = (date, interval) => {
-// //   const next = new Date(date);
-
-// //   if (interval === "YEARLY") {
-// //     next.setUTCFullYear(next.getUTCFullYear() + 1);
-// //   } else {
-// //     next.setUTCMonth(next.getUTCMonth() + 1);
-// //   }
-
-// //   return next;
-// // };
-
-// // export const listActivePlans = async () => {
-// //   return SubscriptionPlan.find({ isActive: true })
-// //     .select("-__v")
-// //     .sort({ sortOrder: 1, pricePaise: 1 })
-// //     .lean();
-// // };
-
-// // export const getCurrentSubscription = async ({ companyId }) => {
-// //   const company = requireCompany(companyId);
-
-// //   const subscription = await CompanySubscription.findOne({
-// //     company,
-// //   })
-// //     .populate("plan")
-// //     .lean();
-
-// //   return subscription;
-// // };
-
-// // export const createSubscriptionCheckout = async ({
-// //   companyId,
-// //   userId,
-// //   planId,
-// // }) => {
-// //   const companyObjectId = requireCompany(companyId);
-
-// //   if (!mongoose.isValidObjectId(planId)) {
-// //     fail("Invalid subscription plan.", 400, "INVALID_PLAN_ID");
-// //   }
-
-// //   const [company, plan] = await Promise.all([
-// //     Company.findById(companyObjectId).select("_id"),
-// //     SubscriptionPlan.findOne({
-// //       _id: planId,
-// //       isActive: true,
-// //     }),
-// //   ]);
-
-// //   if (!company) {
-// //     fail("Company not found.", 404, "COMPANY_NOT_FOUND");
-// //   }
-
-// //   if (!plan) {
-// //     fail("Subscription plan not found.", 404, "PLAN_NOT_FOUND");
-// //   }
-
-// //   if (!Number.isSafeInteger(plan.pricePaise) || plan.pricePaise <= 0) {
-// //     fail(
-// //       "This plan cannot be purchased at its current price.",
-// //       400,
-// //       "INVALID_PLAN_PRICE",
-// //     );
-// //   }
-
-// //   const existing = await CompanySubscription.findOne({
-// //     company: companyObjectId,
-// //   });
-
-// //   if (
-// //     existing &&
-// //     ["ACTIVE", "TRIALING"].includes(existing.status) &&
-// //     existing.currentPeriodEnd > new Date() &&
-// //     String(existing.plan) === String(plan._id)
-// //   ) {
-// //     fail(
-// //       "This company already has an active subscription to this plan.",
-// //       409,
-// //       "SUBSCRIPTION_ALREADY_ACTIVE",
-// //     );
-// //   }
-
-// //   const receipt = `ff_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`;
-
-// //   const order = await createRazorpayOrder({
-// //     amountPaise: plan.pricePaise,
-// //     receipt,
-// //   });
-
-// //   const now = new Date();
-// //   const periodEnd = addBillingPeriod(now, plan.billingInterval);
-
-// //   // A new company receives its trial when it has no prior subscription.
-// //   // Existing subscriptions are not granted a new trial by switching plans.
-// //   const trialEndsAt =
-// //     !existing && plan.trialDays > 0
-// //       ? new Date(now.getTime() + plan.trialDays * 86400000)
-// //       : undefined;
-
-// //   const session = await mongoose.startSession();
-
-// //   try {
-// //     await session.withTransaction(async () => {
-// //       const subscription = await CompanySubscription.findOneAndUpdate(
-// //         { company: companyObjectId },
-// //         {
-// //           $set: {
-// //             plan: plan._id,
-// //             status: "PAST_DUE",
-// //             provider: "RAZORPAY",
-// //             currentPeriodStart: now,
-// //             currentPeriodEnd: periodEnd,
-// //             trialEndsAt,
-// //             cancelAtPeriodEnd: false,
-// //             cancelledAt: undefined,
-// //             endedAt: undefined,
-// //           },
-// //         },
-// //         {
-// //           new: true,
-// //           upsert: true,
-// //           runValidators: true,
-// //           session,
-// //           setDefaultsOnInsert: true,
-// //         },
-// //       );
-
-// //       await BillingInvoice.create(
-// //         [
-// //           {
-// //             company: companyObjectId,
-// //             subscription: subscription._id,
-// //             invoiceNumber: `FF-${order.id}`,
-// //             providerOrderId: order.id,
-// //             planName: plan.name,
-// //             amountPaise: plan.pricePaise,
-// //             currency: plan.currency,
-// //             status: "PENDING",
-// //             periodStart: now,
-// //             periodEnd,
-// //           },
-// //         ],
-// //         { session },
-// //       );
-// //     });
-// //   } finally {
-// //     await session.endSession();
-// //   }
-
-// //   return {
-// //     orderId: order.id,
-// //     amountPaise: order.amount,
-// //     currency: order.currency,
-// //     keyId: process.env.RAZORPAY_KEY_ID,
-// //     plan: {
-// //       id: String(plan._id),
-// //       name: plan.name,
-// //       billingInterval: plan.billingInterval,
-// //     },
-// //   };
-// // };
-
-// // export const verifySubscriptionCheckout = async ({
-// //   companyId,
-// //   planId,
-// //   orderId,
-// //   paymentId,
-// //   signature,
-// // }) => {
-// //   const company = requireCompany(companyId);
-
-// //   const invoice = await BillingInvoice.findOne({
-// //     company,
-// //     providerOrderId: orderId,
-// //     status: "PENDING",
-// //   });
-
-// //   if (!invoice) {
-// //     fail(
-// //       "Pending billing invoice not found for this order.",
-// //       404,
-// //       "BILLING_ORDER_NOT_FOUND",
-// //     );
-// //   }
-
-// //   const subscription = await CompanySubscription.findOne({
-// //     _id: invoice.subscription,
-// //     company,
-// //   });
-
-// //   if (!subscription || String(subscription.plan) !== String(planId)) {
-// //     fail(
-// //       "Checkout does not match the current subscription plan.",
-// //       409,
-// //       "SUBSCRIPTION_CHECKOUT_MISMATCH",
-// //     );
-// //   }
-
-// //   const signatureValid = verifyCheckoutSignature({
-// //     orderId,
-// //     paymentId,
-// //     signature,
-// //   });
-
-// //   if (!signatureValid) {
-// //     fail(
-// //       "Payment signature verification failed.",
-// //       400,
-// //       "INVALID_PAYMENT_SIGNATURE",
-// //     );
-// //   }
-
-// //   const payment = await fetchRazorpayPayment(paymentId);
-
-// //   if (
-// //     payment.order_id !== orderId ||
-// //     payment.amount !== invoice.amountPaise ||
-// //     payment.currency !== invoice.currency
-// //   ) {
-// //     fail(
-// //       "Payment details do not match the billing invoice.",
-// //       400,
-// //       "PAYMENT_DETAILS_MISMATCH",
-// //     );
-// //   }
-
-// //   if (payment.status !== "captured") {
-// //     fail(
-// //       "Payment has not been captured. Please wait for confirmation.",
-// //       409,
-// //       "PAYMENT_NOT_CAPTURED",
-// //     );
-// //   }
-
-// //   const session = await mongoose.startSession();
-
-// //   try {
-// //     await session.withTransaction(async () => {
-// //       // The invoice's unique providerPaymentId index prevents the same
-// //       // payment from being applied to multiple invoices.
-// //       const updatedInvoice = await BillingInvoice.findOneAndUpdate(
-// //         {
-// //           _id: invoice._id,
-// //           company,
-// //           status: "PENDING",
-// //           providerOrderId: orderId,
-// //         },
-// //         {
-// //           $set: {
-// //             providerPaymentId: paymentId,
-// //             status: "PAID",
-// //             paidAt: new Date(),
-// //           },
-// //         },
-// //         {
-// //           new: true,
-// //           runValidators: true,
-// //           session,
-// //         },
-// //       );
-
-// //       if (!updatedInvoice) {
-// //         const alreadyPaid = await BillingInvoice.findOne({
-// //           _id: invoice._id,
-// //           company,
-// //           providerPaymentId: paymentId,
-// //           status: "PAID",
-// //         }).session(session);
-
-// //         if (alreadyPaid) return;
-
-// //         fail(
-// //           "Billing invoice was already processed or changed.",
-// //           409,
-// //           "BILLING_INVOICE_ALREADY_PROCESSED",
-// //         );
-// //       }
-
-// //       await CompanySubscription.updateOne(
-// //         {
-// //           _id: subscription._id,
-// //           company,
-// //         },
-// //         {
-// //           $set: {
-// //             status: "ACTIVE",
-// //             lastPaymentAt: new Date(),
-// //             currentPeriodStart: updatedInvoice.periodStart,
-// //             currentPeriodEnd: updatedInvoice.periodEnd,
-// //             trialEndsAt: undefined,
-// //           },
-// //         },
-// //         { session },
-// //       );
-// //     });
-// //   } finally {
-// //     await session.endSession();
-// //   }
-
-// //   return {
-// //     paymentId,
-// //     subscriptionStatus: "ACTIVE",
-// //   };
-// // };
-
-// // export const listBillingHistory = async ({ companyId, query }) => {
-// //   const company = requireCompany(companyId);
-// //   const page = query.page;
-// //   const limit = query.limit;
-
-// //   const [items, total] = await Promise.all([
-// //     BillingInvoice.find({ company })
-// //       .sort({ createdAt: -1, _id: -1 })
-// //       .skip((page - 1) * limit)
-// //       .limit(limit)
-// //       .lean(),
-
-// //     BillingInvoice.countDocuments({ company }),
-// //   ]);
-
-// //   return {
-// //     items,
-// //     pagination: {
-// //       page,
-// //       limit,
-// //       total,
-// //       totalPages: Math.ceil(total / limit),
-// //     },
-// //   };
-// // };
+export const activateFreeSubscription = async ({ companyId, planId }) => {
+  const company = requireCompany(companyId);
+  const planObjectId = requireObjectId(planId, "plan ID");
+
+  const [companyRecord, plan] = await Promise.all([
+    Company.findById(company).select("_id status platformStatus").lean(),
+
+    SubscriptionPlan.findOne({
+      _id: planObjectId,
+      code: "NEWLY",
+      isActive: true,
+    }).lean(),
+  ]);
+
+  assertCompanyCanPurchase(companyRecord);
+
+  if (!plan || plan.pricePaise !== 0 || plan.currency !== "INR") {
+    fail("The selected free plan is unavailable.", 404, "FREE_PLAN_NOT_FOUND");
+  }
+
+  const now = new Date();
+
+  // Free access does not expire automatically.
+  const freePeriodEnd = new Date("9999-12-31T23:59:59.999Z");
+
+  const session = await mongoose.startSession();
+
+  let subscription;
+
+  try {
+    await session.withTransaction(async () => {
+      const freshCompany = await Company.findById(company)
+        .select("_id status platformStatus")
+        .session(session)
+        .lean();
+
+      assertCompanyCanPurchase(freshCompany);
+
+      // Do not switch plans while a paid checkout is still pending.
+      const pendingInvoice = await BillingInvoice.findOne({
+        company,
+        status: "PENDING",
+      })
+        .session(session)
+        .lean();
+
+      if (pendingInvoice) {
+        fail(
+          "A pending payment exists. Complete or reconcile it before selecting the free plan.",
+          409,
+          "PENDING_CHECKOUT_EXISTS",
+        );
+      }
+
+      // const existingSubscription = await CompanySubscription.findOne({
+      //   company: company._id,
+      // }).session(session);
+      const existingSubscription = await CompanySubscription.findOne({
+        company,
+      }).session(session);
+
+      if (
+        existingSubscription &&
+        existingSubscription.status === "ACTIVE" &&
+        existingSubscription.currentPeriodEnd > now
+      ) {
+        const existingPlanId = String(existingSubscription.plan);
+        const requestedPlanId = String(plan._id);
+
+        const isSameActiveFreePlan =
+          existingSubscription.provider === "INTERNAL" &&
+          existingPlanId === requestedPlanId;
+
+        // // A retry must not reset the original subscription start date.
+        // if (isSameActiveFreePlan) {
+        //   return existingSubscription;
+        // }
+        if (isSameActiveFreePlan) {
+          subscription = existingSubscription;
+          return;
+        }
+
+        throw new AppError(
+          "An active subscription already exists for this company.",
+          {
+            statusCode: 409,
+            code: "ACTIVE_SUBSCRIPTION_EXISTS",
+          },
+        );
+      }
+
+      subscription = await CompanySubscription.findOneAndUpdate(
+        { company },
+        {
+          $set: {
+            plan: plan._id,
+            status: "ACTIVE",
+            provider: "INTERNAL",
+            currentPeriodStart: now,
+            currentPeriodEnd: freePeriodEnd,
+            cancelAtPeriodEnd: false,
+            cancelledAt: null,
+            endedAt: null,
+            trialEndsAt: null,
+          },
+          $unset: {
+            providerCustomerId: 1,
+            providerSubscriptionId: 1,
+            lastPaymentAt: 1,
+            lastPaymentFailureAt: 1,
+          },
+          $setOnInsert: {
+            company,
+          },
+        },
+        {
+          new: true,
+          upsert: true,
+          runValidators: true,
+          session,
+        },
+      );
+    });
+  } finally {
+    await session.endSession();
+  }
+
+  return {
+    subscription,
+    plan: {
+      id: plan._id,
+      code: plan.code,
+      name: plan.name,
+      pricePaise: plan.pricePaise,
+      currency: plan.currency,
+      limits: plan.limits,
+      features: plan.features,
+    },
+  };
+};

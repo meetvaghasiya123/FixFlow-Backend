@@ -124,76 +124,57 @@ export const subscriptionListQuerySchema = z
   })
   .strict();
 
-// import mongoose from "mongoose";
-// import { z } from "zod";
+// Platform support validation
 
-// const objectIdSchema = z
-//   .string()
-//   .refine(
-//     (value) => mongoose.isValidObjectId(value),
-//     "A valid ID is required.",
-//   );
+export const supportTicketParamsSchema = z
+  .object({
+    ticketId: objectIdSchema,
+  })
+  .strict();
 
-// const paginationSchema = {
-//   page: z.coerce.number().int().min(1).default(1),
-//   limit: z.coerce.number().int().min(1).max(100).default(20),
-// };
+export const adminSupportListQuerySchema = z
+  .object({
+    ...paginationSchema,
+    search: z.string().trim().max(150).optional(),
+    status: z
+      .enum(["OPEN", "IN_PROGRESS", "WAITING_FOR_USER", "RESOLVED", "CLOSED"])
+      .optional(),
+    category: z
+      .enum(["ACCOUNT", "BILLING", "WORKSPACE", "TECHNICAL", "OTHER"])
+      .optional(),
+    priority: z.enum(["LOW", "NORMAL", "HIGH", "URGENT"]).optional(),
+    assignedTo: objectIdSchema.optional(),
+    unassigned: z.enum(["true", "false"]).optional(),
+    sort: z.enum(["newest", "oldest", "priority"]).default("newest"),
+  })
+  .strict();
 
-// export const companyListQuerySchema = z.object({
-//   ...paginationSchema,
-//   search: z.string().trim().max(100).optional(),
-//   platformStatus: z.enum(["ACTIVE", "SUSPENDED"]).optional(),
-// });
+export const supportAdminReplySchema = z
+  .object({
+    message: z.string().trim().min(2).max(5000),
+  })
+  .strict();
 
-// export const companyParamsSchema = z.object({
-//   companyId: objectIdSchema,
-// });
+export const supportTicketStatusSchema = z
+  .object({
+    status: z.enum([
+      "OPEN",
+      "IN_PROGRESS",
+      "WAITING_FOR_USER",
+      "RESOLVED",
+      "CLOSED",
+    ]),
+  })
+  .strict();
 
-// export const suspendCompanySchema = z.object({
-//   reason: z.string().trim().min(3).max(1000),
-// });
+export const supportTicketPrioritySchema = z
+  .object({
+    priority: z.enum(["LOW", "NORMAL", "HIGH", "URGENT"]),
+  })
+  .strict();
 
-// export const companyMemberQuerySchema = z.object({
-//   ...paginationSchema,
-//   search: z.string().trim().max(100).optional(),
-// });
-
-// export const planParamsSchema = z.object({
-//   planId: objectIdSchema,
-// });
-
-// export const createPlanSchema = z.object({
-//   code: z
-//     .string()
-//     .trim()
-//     .min(2)
-//     .max(40)
-//     .regex(/^[A-Za-z0-9_-]+$/),
-//   name: z.string().trim().min(2).max(100),
-//   description: z.string().trim().max(1000).optional().default(""),
-//   currency: z.literal("INR").default("INR"),
-//   pricePaise: z.number().int().min(0).max(100_000_000),
-//   billingInterval: z.enum(["MONTHLY", "YEARLY"]),
-//   trialDays: z.number().int().min(0).max(90).default(0),
-//   limits: z.object({
-//     members: z.number().int().min(1).max(1_000_000),
-//     assets: z.number().int().min(1).max(10_000_000),
-//     workOrdersPerMonth: z.number().int().min(1).max(10_000_000),
-//   }),
-//   features: z.array(z.string().trim().min(1).max(100)).max(100).default([]),
-//   sortOrder: z.number().int().min(0).max(100_000).default(0),
-// });
-
-// export const updatePlanSchema = createPlanSchema.omit({ code: true }).partial();
-
-// export const planStatusSchema = z.object({
-//   isActive: z.boolean(),
-// });
-
-// export const subscriptionListQuerySchema = z.object({
-//   ...paginationSchema,
-//   status: z
-//     .enum(["TRIALING", "ACTIVE", "PAST_DUE", "CANCELLED", "EXPIRED"])
-//     .optional(),
-//   companyId: objectIdSchema.optional(),
-// });
+export const supportTicketAssignmentSchema = z
+  .object({
+    assignedTo: objectIdSchema.nullable(),
+  })
+  .strict();

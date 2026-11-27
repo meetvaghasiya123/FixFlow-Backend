@@ -1,17 +1,39 @@
 import { randomBytes, createHash } from "node:crypto";
+import mongoose from "mongoose";
 
 import Invitation from "../models/Invitation.js";
 import Company from "../models/Company.js";
-import AppError from "../utils/AppError.js";
-import { sendInvitationEmail } from "../config/email.js";
-import mongoose from "mongoose";
 import User from "../models/User.js";
 import Membership from "../models/Membership.js";
+
+import AppError from "../utils/AppError.js";
+import { sendInvitationEmail } from "../config/email.js";
+
+import {
+  generateTemporaryPassword,
+  hashPassword,
+  getTemporaryPasswordExpiry,
+} from "./authService.js";
 
 const INVITATION_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
 
 const hashToken = (token) => createHash("sha256").update(token).digest("hex");
 
+function createInvitationError(message, statusCode, code) {
+  return new AppError(message, { statusCode, code });
+}
+
+function invalidateInvitationSecrets() {
+  return {
+    $unset: {
+      tokenHash: 1,
+      temporaryPasswordHash: 1,
+      temporaryPasswordExpiresAt: 1,
+    },
+  };
+}
+
+// CREATE INVITATION
 export async function createInvitation({
   companyId,
   inviterId,
@@ -19,13 +41,13 @@ export async function createInvitation({
   email,
   role,
 }) {
-  // An admin cannot grant another user admin privileges.
-  // Only the owner can invite an ADMIN.
+  // Only OWNER can invite another ADMIN.
   if (role === "ADMIN" && inviterRole !== "OWNER") {
-    throw new AppError("Only the company owner can invite an admin.", {
-      statusCode: 403,
-      code: "INVITATION_ROLE_NOT_ALLOWED",
-    });
+    throw createInvitationError(
+      "Only the company owner can invite an admin.",
+      403,
+      "INVITATION_ROLE_NOT_ALLOWED",
+    );
   }
 
   const company = await Company.findOne({
@@ -36,16 +58,12 @@ export async function createInvitation({
     .lean();
 
   if (!company) {
-    throw new AppError("Company not found.", {
-      statusCode: 404,
-      code: "COMPANY_NOT_FOUND",
-    });
+    throw createInvitationError("Company not found.", 404, "COMPANY_NOT_FOUND");
   }
 
   const normalizedEmail = email.trim().toLowerCase();
   const now = new Date();
 
-  // Expire stale invitations before creating a replacement.
   await Invitation.updateMany(
     {
       company: companyId,
@@ -55,6 +73,7 @@ export async function createInvitation({
     },
     {
       $set: { status: "EXPIRED" },
+      ...invalidateInvitationSecrets(),
     },
   );
 
@@ -63,13 +82,34 @@ export async function createInvitation({
     email: normalizedEmail,
     status: "PENDING",
     expiresAt: { $gt: now },
-  }).select("_id");
+  })
+    .select("_id")
+    .lean();
 
   if (existingInvitation) {
-    throw new AppError("A pending invitation already exists for this email.", {
-      statusCode: 409,
-      code: "INVITATION_ALREADY_PENDING",
-    });
+    throw createInvitationError(
+      "A pending invitation already exists for this email.",
+      409,
+      "INVITATION_ALREADY_PENDING",
+    );
+  }
+
+  // Determine whether this email already belongs to a FixFlow account.
+  const existingUser = await User.findOne({
+    email: normalizedEmail,
+  })
+    .select("_id")
+    .lean();
+
+  let temporaryPassword = null;
+  let temporaryPasswordHash = null;
+  let temporaryPasswordExpiresAt = null;
+
+  // Only new accounts receive a temporary password.
+  if (!existingUser) {
+    temporaryPassword = generateTemporaryPassword();
+    temporaryPasswordHash = await hashPassword(temporaryPassword);
+    temporaryPasswordExpiresAt = getTemporaryPasswordExpiry();
   }
 
   const token = randomBytes(32).toString("hex");
@@ -85,18 +125,17 @@ export async function createInvitation({
       role,
       invitedBy: inviterId,
       tokenHash,
+      temporaryPasswordHash,
+      temporaryPasswordExpiresAt,
       expiresAt,
       status: "PENDING",
     });
   } catch (error) {
-    // Handle concurrent requests hitting the unique index.
     if (error.code === 11000) {
-      throw new AppError(
+      throw createInvitationError(
         "A pending invitation already exists for this email.",
-        {
-          statusCode: 409,
-          code: "INVITATION_ALREADY_PENDING",
-        },
+        409,
+        "INVITATION_ALREADY_PENDING",
       );
     }
 
@@ -110,24 +149,28 @@ export async function createInvitation({
       role,
       token,
       expiresAt,
+      temporaryPassword,
     });
-  } catch (error) {
-    // Do not leave an invitation active if delivery failed.
+  } catch {
     await Invitation.updateOne(
       {
         _id: invitation._id,
         status: "PENDING",
       },
       {
-        $set: { status: "REVOKED", revokedAt: new Date() },
-        $unset: { tokenHash: 1 },
+        $set: {
+          status: "REVOKED",
+          revokedAt: new Date(),
+        },
+        ...invalidateInvitationSecrets(),
       },
     );
 
-    throw new AppError("The invitation email could not be sent.", {
-      statusCode: 502,
-      code: "INVITATION_EMAIL_FAILED",
-    });
+    throw createInvitationError(
+      "The invitation email could not be sent.",
+      502,
+      "INVITATION_EMAIL_FAILED",
+    );
   }
 
   return {
@@ -140,6 +183,7 @@ export async function createInvitation({
   };
 }
 
+// ACCEPT INVITATION - EXISTING ACCOUNT
 export async function acceptInvitation({ userId, token }) {
   const tokenHash = hashToken(token);
   const now = new Date();
@@ -160,54 +204,42 @@ export async function acceptInvitation({ userId, token }) {
         .lean();
 
       if (!user) {
-        throw new AppError(
+        throw createInvitationError(
           "An active account with a verified email is required.",
-          {
-            statusCode: 403,
-            code: "VERIFIED_ACCOUNT_REQUIRED",
-          },
+          403,
+          "VERIFIED_ACCOUNT_REQUIRED",
         );
       }
 
-      // Match the invitation token, status, and expiry atomically.
-      const invitation = await Invitation.findOneAndUpdate(
-        {
-          tokenHash,
-          status: "PENDING",
-          expiresAt: { $gt: now },
-        },
-        {
-          $set: {
-            status: "ACCEPTED",
-            acceptedAt: now,
-          },
-          $unset: {
-            tokenHash: 1,
-          },
-        },
-        {
-          new: true,
-          session,
-        },
-      );
+      const invitation = await Invitation.findOne({
+        tokenHash,
+        status: "PENDING",
+        expiresAt: { $gt: now },
+      })
+        .select("+tokenHash")
+        .session(session);
 
       if (!invitation) {
-        throw new AppError(
+        throw createInvitationError(
           "The invitation is invalid, expired, revoked, or already used.",
-          {
-            statusCode: 400,
-            code: "INVITATION_INVALID",
-          },
+          400,
+          "INVITATION_INVALID",
         );
       }
 
       if (user.email.toLowerCase() !== invitation.email.toLowerCase()) {
-        throw new AppError(
+        throw createInvitationError(
           "This invitation was sent to a different email address.",
-          {
-            statusCode: 403,
-            code: "INVITATION_EMAIL_MISMATCH",
-          },
+          403,
+          "INVITATION_EMAIL_MISMATCH",
+        );
+      }
+
+      if (invitation.temporaryPasswordHash) {
+        throw createInvitationError(
+          "This invitation requires the new-account acceptance process.",
+          400,
+          "NEW_ACCOUNT_ACCEPTANCE_REQUIRED",
         );
       }
 
@@ -220,10 +252,11 @@ export async function acceptInvitation({ userId, token }) {
         .lean();
 
       if (!company) {
-        throw new AppError("Company not found.", {
-          statusCode: 404,
-          code: "COMPANY_NOT_FOUND",
-        });
+        throw createInvitationError(
+          "Company not found.",
+          404,
+          "COMPANY_NOT_FOUND",
+        );
       }
 
       let membership = await Membership.findOne({
@@ -236,16 +269,13 @@ export async function acceptInvitation({ userId, token }) {
           membership.status === "ACTIVE" ||
           membership.status === "SUSPENDED"
         ) {
-          throw new AppError(
+          throw createInvitationError(
             "You already have a membership for this company.",
-            {
-              statusCode: 409,
-              code: "MEMBERSHIP_ALREADY_EXISTS",
-            },
+            409,
+            "MEMBERSHIP_ALREADY_EXISTS",
           );
         }
 
-        // A new valid invitation may restore a removed membership.
         membership.role = invitation.role;
         membership.status = "ACTIVE";
         membership.joinedAt = now;
@@ -263,6 +293,32 @@ export async function acceptInvitation({ userId, token }) {
             },
           ],
           { session },
+        );
+      }
+
+      // Consume the invitation only once.
+      const consumedInvitation = await Invitation.updateOne(
+        {
+          _id: invitation._id,
+          tokenHash,
+          status: "PENDING",
+          expiresAt: { $gt: now },
+        },
+        {
+          $set: {
+            status: "ACCEPTED",
+            acceptedAt: now,
+          },
+          ...invalidateInvitationSecrets(),
+        },
+        { session },
+      );
+
+      if (consumedInvitation.modifiedCount !== 1) {
+        throw createInvitationError(
+          "The invitation has already been used.",
+          409,
+          "INVITATION_ALREADY_USED",
         );
       }
 
@@ -284,10 +340,11 @@ export async function acceptInvitation({ userId, token }) {
     return result;
   } catch (error) {
     if (error.code === 11000) {
-      throw new AppError("A membership already exists for this company.", {
-        statusCode: 409,
-        code: "MEMBERSHIP_ALREADY_EXISTS",
-      });
+      throw createInvitationError(
+        "A membership already exists for this company.",
+        409,
+        "MEMBERSHIP_ALREADY_EXISTS",
+      );
     }
 
     throw error;
@@ -296,10 +353,187 @@ export async function acceptInvitation({ userId, token }) {
   }
 }
 
+// ACCEPT INVITATION - NEW ACCOUNT
+export async function acceptNewInvitation({ token, fullName }) {
+  const tokenHash = hashToken(token);
+  const now = new Date();
+
+  const normalizedFullName = fullName.trim();
+
+  if (normalizedFullName.length < 2 || normalizedFullName.length > 100) {
+    throw createInvitationError(
+      "Full name must contain between 2 and 100 characters.",
+      400,
+      "INVALID_FULL_NAME",
+    );
+  }
+
+  const session = await mongoose.startSession();
+
+  try {
+    let result;
+
+    await session.withTransaction(async () => {
+      const invitation = await Invitation.findOne({
+        tokenHash,
+        status: "PENDING",
+        expiresAt: { $gt: now },
+      })
+        .select("+tokenHash +temporaryPasswordHash +temporaryPasswordExpiresAt")
+        .session(session);
+
+      if (!invitation) {
+        throw createInvitationError(
+          "The invitation is invalid, expired, revoked, or already used.",
+          400,
+          "INVITATION_INVALID",
+        );
+      }
+
+      if (
+        !invitation.temporaryPasswordHash ||
+        !invitation.temporaryPasswordExpiresAt
+      ) {
+        throw createInvitationError(
+          "This invitation belongs to an existing FixFlow account. Please log in using your existing password.",
+          409,
+          "EXISTING_ACCOUNT_INVITATION",
+        );
+      }
+
+      if (invitation.temporaryPasswordExpiresAt <= now) {
+        throw createInvitationError(
+          "The temporary password has expired. Ask the inviter to resend the invitation.",
+          400,
+          "TEMPORARY_PASSWORD_EXPIRED",
+        );
+      }
+
+      const existingUser = await User.findOne({
+        email: invitation.email,
+      })
+        .select("_id")
+        .session(session)
+        .lean();
+
+      if (existingUser) {
+        throw createInvitationError(
+          "An account already exists with this email. Please log in using your existing password and accept the invitation.",
+          409,
+          "ACCOUNT_ALREADY_EXISTS",
+        );
+      }
+
+      const company = await Company.findOne({
+        _id: invitation.company,
+        status: "ACTIVE",
+      })
+        .select("_id name slug")
+        .session(session)
+        .lean();
+
+      if (!company) {
+        throw createInvitationError(
+          "Company not found.",
+          404,
+          "COMPANY_NOT_FOUND",
+        );
+      }
+
+      const [user] = await User.create(
+        [
+          {
+            fullName: normalizedFullName,
+            email: invitation.email,
+            passwordHash: invitation.temporaryPasswordHash,
+            status: "ACTIVE",
+            emailVerifiedAt: now,
+            mustChangePassword: true,
+            temporaryPasswordExpiresAt: invitation.temporaryPasswordExpiresAt,
+          },
+        ],
+        { session },
+      );
+
+      const [membership] = await Membership.create(
+        [
+          {
+            user: user._id,
+            company: company._id,
+            role: invitation.role,
+            status: "ACTIVE",
+            joinedAt: now,
+          },
+        ],
+        { session },
+      );
+
+      const consumedInvitation = await Invitation.updateOne(
+        {
+          _id: invitation._id,
+          tokenHash,
+          status: "PENDING",
+          expiresAt: { $gt: now },
+        },
+        {
+          $set: {
+            status: "ACCEPTED",
+            acceptedAt: now,
+          },
+          ...invalidateInvitationSecrets(),
+        },
+        { session },
+      );
+
+      if (consumedInvitation.modifiedCount !== 1) {
+        throw createInvitationError(
+          "The invitation has already been used.",
+          409,
+          "INVITATION_ALREADY_USED",
+        );
+      }
+
+      result = {
+        user: {
+          id: user._id.toString(),
+          fullName: user.fullName,
+          email: user.email,
+        },
+        company: {
+          id: company._id.toString(),
+          name: company.name,
+          slug: company.slug,
+        },
+        membership: {
+          id: membership._id.toString(),
+          role: membership.role,
+          status: membership.status,
+          joinedAt: membership.joinedAt,
+        },
+        requiresPasswordChange: true,
+      };
+    });
+
+    return result;
+  } catch (error) {
+    if (error.code === 11000) {
+      throw createInvitationError(
+        "An account or membership already exists for this invitation.",
+        409,
+        "INVITATION_ACCOUNT_CONFLICT",
+      );
+    }
+
+    throw error;
+  } finally {
+    await session.endSession();
+  }
+}
+
+// LIST COMPANY INVITATIONS
 export async function listCompanyInvitations({ companyId }) {
   const now = new Date();
 
-  // Mark expired invitations before returning the list.
   await Invitation.updateMany(
     {
       company: companyId,
@@ -308,7 +542,7 @@ export async function listCompanyInvitations({ companyId }) {
     },
     {
       $set: { status: "EXPIRED" },
-      $unset: { tokenHash: 1 },
+      ...invalidateInvitationSecrets(),
     },
   );
 
@@ -343,6 +577,7 @@ export async function listCompanyInvitations({ companyId }) {
   }));
 }
 
+// REVOKE COMPANY INVITATION
 export async function revokeCompanyInvitation({ companyId, invitationId }) {
   const now = new Date();
 
@@ -358,20 +593,16 @@ export async function revokeCompanyInvitation({ companyId, invitationId }) {
         status: "REVOKED",
         revokedAt: now,
       },
-      $unset: {
-        tokenHash: 1,
-      },
+      ...invalidateInvitationSecrets(),
     },
     { new: true },
   ).select("-tokenHash");
 
   if (!invitation) {
-    throw new AppError(
+    throw createInvitationError(
       "Pending invitation not found. It may have expired or already been used.",
-      {
-        statusCode: 404,
-        code: "INVITATION_NOT_FOUND",
-      },
+      404,
+      "INVITATION_NOT_FOUND",
     );
   }
 
@@ -384,37 +615,23 @@ export async function revokeCompanyInvitation({ companyId, invitationId }) {
   };
 }
 
+// RESEND COMPANY INVITATION
 export async function resendCompanyInvitation({ companyId, invitationId }) {
   const now = new Date();
 
-  // Rotate the token atomically. Only a valid pending invitation
-  // belonging to this company can be updated.
-  const token = randomBytes(32).toString("hex");
-  const tokenHash = hashToken(token);
+  // Load the secret fields only for this internal operation.
+  const currentInvitation = await Invitation.findOne({
+    _id: invitationId,
+    company: companyId,
+    status: "PENDING",
+    expiresAt: { $gt: now },
+  }).select("+tokenHash +temporaryPasswordHash");
 
-  const invitation = await Invitation.findOneAndUpdate(
-    {
-      _id: invitationId,
-      company: companyId,
-      status: "PENDING",
-      expiresAt: { $gt: now },
-    },
-    {
-      $set: {
-        tokenHash,
-        expiresAt: new Date(now.getTime() + INVITATION_EXPIRY_MS),
-      },
-    },
-    { new: true },
-  );
-
-  if (!invitation) {
-    throw new AppError(
+  if (!currentInvitation) {
+    throw createInvitationError(
       "Pending invitation not found. It may have expired or already been used.",
-      {
-        statusCode: 404,
-        code: "INVITATION_NOT_FOUND",
-      },
+      404,
+      "INVITATION_NOT_FOUND",
     );
   }
 
@@ -426,63 +643,93 @@ export async function resendCompanyInvitation({ companyId, invitationId }) {
     .lean();
 
   if (!company) {
-    await Invitation.updateOne(
-      {
-        _id: invitation._id,
-        status: "PENDING",
-        tokenHash,
-      },
-      {
-        $set: {
-          status: "REVOKED",
-          revokedAt: new Date(),
-        },
-        $unset: { tokenHash: 1 },
-      },
-    );
+    throw createInvitationError("Company not found.", 404, "COMPANY_NOT_FOUND");
+  }
 
-    throw new AppError("Company not found.", {
-      statusCode: 404,
-      code: "COMPANY_NOT_FOUND",
-    });
+  const token = randomBytes(32).toString("hex");
+  const newTokenHash = hashToken(token);
+  const expiresAt = new Date(now.getTime() + INVITATION_EXPIRY_MS);
+
+  let temporaryPassword = null;
+  let temporaryPasswordHash = null;
+  let temporaryPasswordExpiresAt = null;
+
+  // Existing-account invitations do not receive a temporary password.
+  if (currentInvitation.temporaryPasswordHash) {
+    temporaryPassword = generateTemporaryPassword();
+    temporaryPasswordHash = await hashPassword(temporaryPassword);
+    temporaryPasswordExpiresAt = getTemporaryPasswordExpiry();
+  }
+
+  const updateFields = {
+    tokenHash: newTokenHash,
+    expiresAt,
+  };
+
+  if (temporaryPasswordHash) {
+    updateFields.temporaryPasswordHash = temporaryPasswordHash;
+    updateFields.temporaryPasswordExpiresAt = temporaryPasswordExpiresAt;
+  }
+
+  const updatedInvitation = await Invitation.findOneAndUpdate(
+    {
+      _id: currentInvitation._id,
+      company: companyId,
+      status: "PENDING",
+      tokenHash: currentInvitation.tokenHash,
+      expiresAt: { $gt: now },
+    },
+    {
+      $set: updateFields,
+    },
+    { new: true },
+  );
+
+  if (!updatedInvitation) {
+    throw createInvitationError(
+      "The invitation changed while it was being resent. Please try again.",
+      409,
+      "INVITATION_UPDATE_CONFLICT",
+    );
   }
 
   try {
     await sendInvitationEmail({
-      email: invitation.email,
+      email: updatedInvitation.email,
       companyName: company.name,
-      role: invitation.role,
+      role: updatedInvitation.role,
       token,
-      expiresAt: invitation.expiresAt,
+      expiresAt,
+      temporaryPassword,
     });
   } catch {
-    // Invalidate the rotated token if delivery fails.
     await Invitation.updateOne(
       {
-        _id: invitation._id,
+        _id: updatedInvitation._id,
         status: "PENDING",
-        tokenHash,
+        tokenHash: newTokenHash,
       },
       {
         $set: {
           status: "REVOKED",
           revokedAt: new Date(),
         },
-        $unset: { tokenHash: 1 },
+        ...invalidateInvitationSecrets(),
       },
     );
 
-    throw new AppError("The invitation email could not be sent.", {
-      statusCode: 502,
-      code: "INVITATION_EMAIL_FAILED",
-    });
+    throw createInvitationError(
+      "The invitation email could not be sent.",
+      502,
+      "INVITATION_EMAIL_FAILED",
+    );
   }
 
   return {
-    id: invitation._id.toString(),
-    email: invitation.email,
-    role: invitation.role,
-    status: invitation.status,
-    expiresAt: invitation.expiresAt,
+    id: updatedInvitation._id.toString(),
+    email: updatedInvitation.email,
+    role: updatedInvitation.role,
+    status: updatedInvitation.status,
+    expiresAt: updatedInvitation.expiresAt,
   };
 }

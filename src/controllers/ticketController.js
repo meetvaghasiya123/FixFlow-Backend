@@ -9,25 +9,6 @@ import {
 
 import { sendSuccess } from "../utils/apiResponse.js";
 
-// export async function createTicketController(req, res, next) {
-//   try {
-//     const ticket = await createTicket({
-//       companyId: req.companyId,
-//       userId: req.session.userId,
-//       role: req.membership.role,
-//       input: req.validated.body,
-//     });
-
-//     return sendSuccess(res, {
-//       statusCode: 201,
-//       message: "Ticket created successfully.",
-//       data: { ticket },
-//     });
-//   } catch (error) {
-//     return next(error);
-//   }
-// }
-
 export async function createTicketController(req, res, next) {
   try {
     const ticket = await createTicket({

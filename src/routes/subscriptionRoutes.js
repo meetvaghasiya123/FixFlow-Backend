@@ -10,6 +10,7 @@ import {
   createCheckoutSchema,
   verifyCheckoutSchema,
   billingHistoryQuerySchema,
+  activateFreePlanSchema,
 } from "../validators/subscriptionValidator.js";
 
 import {
@@ -18,6 +19,7 @@ import {
   createCheckout,
   verifyCheckout,
   getBillingHistory,
+  activateFreePlan,
 } from "../controllers/subscriptionController.js";
 
 const subscriptionRouter = express.Router();
@@ -31,6 +33,11 @@ subscriptionRouter.use(requireCompanyMembership);
 // Only company owners/admins may access billing in this initial policy.
 subscriptionRouter.use(requireCompanyRole("OWNER", "ADMIN"));
 
+subscriptionRouter.post(
+  "/free",
+  validateRequest({ body: activateFreePlanSchema }),
+  activateFreePlan,
+);
 subscriptionRouter.get("/current", getMySubscription);
 
 subscriptionRouter.post(

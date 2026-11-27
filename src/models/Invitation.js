@@ -36,6 +36,21 @@ const invitationSchema = new mongoose.Schema(
       select: false,
     },
 
+    // Used only when inviting a new FixFlow account.
+    // The plaintext temporary password is never stored.
+    temporaryPasswordHash: {
+      type: String,
+      default: null,
+      select: false,
+    },
+
+    // Temporary password validity period.
+    temporaryPasswordExpiresAt: {
+      type: Date,
+      default: null,
+      select: false,
+    },
+
     expiresAt: {
       type: Date,
       required: true,

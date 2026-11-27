@@ -31,6 +31,11 @@ import billingWebhookRouter from "./routes/billingWebhookRoutes.js";
 import subscriptionRouter from "./routes/subscriptionRoutes.js";
 import platformAdminRouter from "./routes/platformAdminRoutes.js";
 import vendorPaymentRouter from "./routes/vendorPaymentRoutes.js";
+import dashboardRouter from "./routes/dashboardRoutes.js";
+import supportRouter from "./routes/supportTicketRoutes.js";
+import profileRouter from "./routes/profileRoutes.js";
+import onboardingRouter from "./routes/onboardingRouter.js";
+import onboardingSubscriptionRouter from "./routes/onboardingSubscriptionRouter.js";
 
 const app = express();
 
@@ -119,6 +124,9 @@ app.get("/api/v1/ready", (req, res) => {
 
 app.use("/api/docs", swaggerUi.serve, swaggerUi.setup(openapiSpecification));
 app.use("/api/v1/auth", authRouter);
+app.use("/api/v1/onboarding/subscriptions", onboardingSubscriptionRouter);
+app.use("/api/v1/onboarding", onboardingRouter);
+app.use("/api/v1/profile", profileRouter);
 app.use("/api/v1/companies", companyRouter);
 app.use("/api/v1/customers", customerRouter);
 app.use("/api/v1/tickets", ticketRouter);
@@ -135,7 +143,9 @@ app.use("/api/v1/reports", reportRouter);
 app.use("/api/v1/subscriptions", subscriptionRouter);
 app.use("/api/v1/vendor-payments", vendorPaymentRouter);
 
+app.use("/api/v1/dashboard", dashboardRouter);
 app.use("/api/v1/platform-admin", platformAdminRouter);
+app.use("/api/v1/support", supportRouter);
 
 // Keep the 404 handler after application routes.
 app.use(notFoundHandler);

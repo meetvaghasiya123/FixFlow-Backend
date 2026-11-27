@@ -15,10 +15,26 @@ export const createInvitationSchema = {
     .strict(),
 };
 
+// Existing FixFlow account acceptance.
 export const acceptInvitationSchema = {
   body: z
     .object({
       token: z.string().regex(/^[a-f0-9]{64}$/i, "Invalid invitation token."),
+    })
+    .strict(),
+};
+
+// New FixFlow account acceptance.
+export const acceptNewInvitationSchema = {
+  body: z
+    .object({
+      token: z.string().regex(/^[a-f0-9]{64}$/i, "Invalid invitation token."),
+
+      fullName: z
+        .string()
+        .trim()
+        .min(2, "Full name must contain at least 2 characters.")
+        .max(100, "Full name cannot exceed 100 characters."),
     })
     .strict(),
 };

@@ -5,6 +5,28 @@ import SubscriptionPlan from "../models/SubscriptionPlan.js";
 
 const plans = [
   {
+    code: "NEWLY",
+    name: "Newly",
+    description:
+      "A free plan for small teams getting started with maintenance management.",
+    currency: "INR",
+    pricePaise: 0,
+    billingInterval: "MONTHLY",
+    trialDays: 0,
+    limits: {
+      members: 2,
+      assets: 5,
+      workOrdersPerMonth: 25,
+    },
+    features: {
+      preventiveMaintenance: true,
+      inventoryManagement: true,
+      advancedReports: true,
+    },
+    isActive: true,
+    sortOrder: 0,
+  },
+  {
     code: "STARTER",
     name: "Starter",
     description: "Core maintenance and work-order management.",

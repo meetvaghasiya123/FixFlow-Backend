@@ -33,12 +33,18 @@ const companySubscriptionSchema = new Schema(
       default: "TRIALING",
     },
 
+    // provider: {
+    //   type: String,
+    //   enum: ["RAZORPAY"],
+    //   default: "RAZORPAY",
+    //   required: true,
+    //   immutable: true,
+    // },
     provider: {
       type: String,
-      enum: ["RAZORPAY"],
+      enum: ["RAZORPAY", "INTERNAL"],
       default: "RAZORPAY",
       required: true,
-      immutable: true,
     },
 
     providerCustomerId: {

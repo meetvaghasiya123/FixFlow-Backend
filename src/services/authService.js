@@ -1,10 +1,14 @@
 import argon2 from "argon2";
+import { randomBytes, createHash } from "node:crypto";
 
 import User from "../models/User.js";
 import AppError from "../utils/AppError.js";
-import { randomBytes, createHash } from "node:crypto";
-import { sendVerificationEmail } from "../config/email.js";
-import { sendPasswordResetEmail } from "../config/email.js";
+
+import {
+  sendVerificationEmail,
+  sendPasswordResetEmail,
+} from "../config/email.js";
+
 import { revokeUserSessions } from "./sessionService.js";
 
 const passwordHashOptions = {
@@ -14,38 +18,26 @@ const passwordHashOptions = {
   parallelism: 1,
 };
 
-// export async function signupUser({ fullName, email, password }) {
-//   const passwordHash = await argon2.hash(password, passwordHashOptions);
+const TEMPORARY_PASSWORD_EXPIRY_MS = 24 * 60 * 60 * 1000;
 
-//   try {
-//     const user = await User.create({
-//       fullName,
-//       email,
-//       passwordHash,
-//       status: "PENDING_EMAIL_VERIFICATION",
-//     });
+export function generateTemporaryPassword() {
+  return randomBytes(24).toString("base64url");
+}
 
-//     return {
-//       id: user._id.toString(),
-//       fullName: user.fullName,
-//       email: user.email,
-//       status: user.status,
-//       createdAt: user.createdAt,
-//     };
-//   } catch (error) {
-//     if (error.code === 11000 && error.keyPattern?.email) {
-//       throw new AppError("An account with this email already exists.", {
-//         statusCode: 409,
-//         code: "EMAIL_ALREADY_EXISTS",
-//       });
-//     }
+export async function hashPassword(password) {
+  return argon2.hash(password, passwordHashOptions);
+}
 
-//     throw error;
-//   }
-// }
+export async function verifyPassword(passwordHash, password) {
+  return argon2.verify(passwordHash, password);
+}
+
+export function getTemporaryPasswordExpiry() {
+  return new Date(Date.now() + TEMPORARY_PASSWORD_EXPIRY_MS);
+}
 
 export async function signupUser({ fullName, email, password }) {
-  const passwordHash = await argon2.hash(password, passwordHashOptions);
+  const passwordHash = await hashPassword(password);
 
   const verificationToken = randomBytes(32).toString("hex");
 
@@ -83,10 +75,8 @@ export async function signupUser({ fullName, email, password }) {
       token: verificationToken,
     });
   } catch (error) {
-    // Don't log the verification token or email credentials.
     console.error("Verification email delivery failed:", error.message);
 
-    // Remove the account so it cannot remain stuck without a verification email.
     await User.deleteOne({
       _id: user._id,
       status: "PENDING_EMAIL_VERIFICATION",
@@ -111,7 +101,9 @@ export async function signupUser({ fullName, email, password }) {
 }
 
 export async function authenticateUser({ email, password }) {
-  const user = await User.findOne({ email }).select("+passwordHash");
+  const user = await User.findOne({ email }).select(
+    "+passwordHash +mustChangePassword +temporaryPasswordExpiresAt",
+  );
 
   if (!user) {
     throw new AppError("Invalid email or password.", {
@@ -120,7 +112,7 @@ export async function authenticateUser({ email, password }) {
     });
   }
 
-  const passwordMatches = await argon2.verify(user.passwordHash, password);
+  const passwordMatches = await verifyPassword(user.passwordHash, password);
 
   if (!passwordMatches) {
     throw new AppError("Invalid email or password.", {
@@ -143,6 +135,22 @@ export async function authenticateUser({ email, password }) {
     });
   }
 
+  // Only invitation-created accounts enter this branch.
+  if (user.mustChangePassword === true) {
+    if (
+      !user.temporaryPasswordExpiresAt ||
+      user.temporaryPasswordExpiresAt <= new Date()
+    ) {
+      throw new AppError(
+        "Your temporary password has expired. Ask the company administrator to resend your invitation.",
+        {
+          statusCode: 403,
+          code: "TEMPORARY_PASSWORD_EXPIRED",
+        },
+      );
+    }
+  }
+
   user.lastLoginAt = new Date();
   await user.save();
 
@@ -155,6 +163,7 @@ export function toPublicUser(user) {
     fullName: user.fullName,
     email: user.email,
     status: user.status,
+    platformRole: user.platformRole ?? "USER",
     emailVerifiedAt: user.emailVerifiedAt,
     createdAt: user.createdAt,
   };
@@ -180,7 +189,7 @@ export async function verifyEmailToken({ token }) {
       },
     },
     {
-      new: true,
+      returnDocument: "after",
       runValidators: true,
     },
   );
@@ -210,10 +219,7 @@ export async function resendVerificationEmail({ email }) {
     status: "PENDING_EMAIL_VERIFICATION",
   }).select("+emailVerificationTokenHash +emailVerificationTokenExpiresAt");
 
-  // Use the same outward response whether or not the account exists.
-  if (!user) {
-    return;
-  }
+  if (!user) return;
 
   const verificationToken = randomBytes(32).toString("hex");
 
@@ -223,9 +229,9 @@ export async function resendVerificationEmail({ email }) {
 
   const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
 
-  // Rotate the token before sending the new email.
   user.emailVerificationTokenHash = tokenHash;
   user.emailVerificationTokenExpiresAt = expiresAt;
+
   await user.save();
 
   try {
@@ -234,9 +240,7 @@ export async function resendVerificationEmail({ email }) {
       token: verificationToken,
     });
   } catch (error) {
-    // Never log the raw verification token or SMTP credentials.
     console.error("Resend verification email failed:", error.message);
-    // Keep the response generic to avoid exposing whether an account exists.
   }
 }
 
@@ -246,7 +250,6 @@ export async function requestPasswordReset({ email }) {
     status: "ACTIVE",
   });
 
-  // Always return the same outward response.
   if (!user) return;
 
   const token = randomBytes(32).toString("hex");
@@ -264,9 +267,9 @@ export async function requestPasswordReset({ email }) {
       token,
     });
   } catch (error) {
-    // Invalidate the token if email delivery fails.
     user.passwordResetTokenHash = undefined;
     user.passwordResetTokenExpiresAt = undefined;
+
     await user.save();
 
     console.error("Password reset email delivery failed:", error.message);
@@ -294,14 +297,79 @@ export async function resetPassword({ token, newPassword }) {
     );
   }
 
-  user.passwordHash = await argon2.hash(newPassword, passwordHashOptions);
-
+  user.passwordHash = await hashPassword(newPassword);
   user.passwordChangedAt = new Date();
   user.passwordResetTokenHash = undefined;
   user.passwordResetTokenExpiresAt = undefined;
 
+  // A normal password reset also resolves any outstanding forced change.
+  user.mustChangePassword = false;
+  user.temporaryPasswordExpiresAt = null;
+
   await user.save();
+
   await revokeUserSessions(user._id.toString());
+
+  return {
+    id: user._id.toString(),
+    email: user.email,
+    passwordChangedAt: user.passwordChangedAt,
+  };
+}
+
+export async function completeInvitationPasswordChange({
+  userId,
+  newPassword,
+}) {
+  const now = new Date();
+  const user = await User.findOneAndUpdate(
+    {
+      _id: userId,
+      status: "ACTIVE",
+      mustChangePassword: true,
+      temporaryPasswordExpiresAt: { $gt: now },
+    },
+    {
+      $set: {
+        passwordHash: await hashPassword(newPassword),
+        passwordChangedAt: now,
+        mustChangePassword: false,
+        temporaryPasswordExpiresAt: null,
+      },
+    },
+    {
+      returnDocument: "after",
+      runValidators: true,
+    },
+  );
+
+  if (!user) {
+    const existingUser = await User.findById(userId).select(
+      "+mustChangePassword +temporaryPasswordExpiresAt",
+    );
+
+    if (!existingUser || existingUser.status !== "ACTIVE") {
+      throw new AppError("Your account is not available.", {
+        statusCode: 401,
+        code: "ACCOUNT_UNAVAILABLE",
+      });
+    }
+
+    if (existingUser.mustChangePassword !== true) {
+      throw new AppError("Password setup is not required for this account.", {
+        statusCode: 409,
+        code: "PASSWORD_CHANGE_NOT_REQUIRED",
+      });
+    }
+
+    throw new AppError(
+      "Your temporary password has expired. Ask the company administrator to resend your invitation.",
+      {
+        statusCode: 403,
+        code: "TEMPORARY_PASSWORD_EXPIRED",
+      },
+    );
+  }
 
   return {
     id: user._id.toString(),

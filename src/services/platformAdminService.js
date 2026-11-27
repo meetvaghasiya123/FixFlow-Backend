@@ -25,9 +25,6 @@ const audit = async ({ req, action, entityType, entityId, metadata = {} }) => {
   });
 };
 
-/**
- * List companies across the platform.
- */
 export const listCompanies = async (query) => {
   const { page, limit, search, platformStatus } = query;
 
@@ -67,9 +64,6 @@ export const listCompanies = async (query) => {
   };
 };
 
-/**
- * Get one company's details, member count, and subscription.
- */
 export const getCompanyDetails = async (companyId) => {
   const company = await Company.findById(companyId).select("-__v").lean();
 
@@ -101,10 +95,6 @@ export const getCompanyDetails = async (companyId) => {
   };
 };
 
-/**
- * List members of a company with database-level search
- * and accurate pagination totals.
- */
 export const listCompanyMembers = async (companyId, query) => {
   const companyExists = await Company.exists({
     _id: companyId,
@@ -164,9 +154,6 @@ export const listCompanyMembers = async (companyId, query) => {
   };
 };
 
-/**
- * Suspend or reactivate a company.
- */
 export const setCompanyStatus = async ({
   companyId,
   suspended,
@@ -214,9 +201,6 @@ export const setCompanyStatus = async ({
   };
 };
 
-/**
- * List subscription plans.
- */
 export const listPlans = async ({ includeInactive = true } = {}) => {
   const filter = includeInactive ? {} : { isActive: true };
 
@@ -225,9 +209,6 @@ export const listPlans = async ({ includeInactive = true } = {}) => {
     .lean();
 };
 
-/**
- * Create a subscription plan.
- */
 export const createPlan = async ({ payload, req }) => {
   const code = payload.code.toUpperCase();
 
@@ -259,9 +240,6 @@ export const createPlan = async ({ payload, req }) => {
   return plan.toObject();
 };
 
-/**
- * Update a subscription plan.
- */
 export const updatePlan = async ({ planId, payload, req }) => {
   const plan = await SubscriptionPlan.findById(planId);
 
@@ -277,8 +255,6 @@ export const updatePlan = async ({ planId, payload, req }) => {
   // Update regular plan fields.
   Object.assign(plan, otherFields);
 
-  // Update only the feature flags explicitly supplied.
-  // Unspecified flags retain their existing values.
   if (features) {
     for (const [key, value] of Object.entries(features)) {
       plan.set(`features.${key}`, value);
@@ -300,39 +276,6 @@ export const updatePlan = async ({ planId, payload, req }) => {
   return plan.toObject();
 };
 
-// /**
-//  * Update a subscription plan.
-//  */
-// export const updatePlan = async ({ planId, payload, req }) => {
-//   const plan = await SubscriptionPlan.findById(planId);
-
-//   if (!plan) {
-//     throw new AppError("Subscription plan not found.", {
-//       statusCode: 404,
-//       code: "SUBSCRIPTION_PLAN_NOT_FOUND",
-//     });
-//   }
-
-//   Object.assign(plan, payload);
-
-//   await plan.save();
-
-//   await audit({
-//     req,
-//     action: "PLATFORM_SUBSCRIPTION_PLAN_UPDATED",
-//     entityType: "SUBSCRIPTION_PLAN",
-//     entityId: plan._id,
-//     metadata: {
-//       changedFields: Object.keys(payload),
-//     },
-//   });
-
-//   return plan.toObject();
-// };
-
-/**
- * Activate or deactivate a subscription plan.
- */
 export const setPlanStatus = async ({ planId, isActive, req }) => {
   const plan = await SubscriptionPlan.findById(planId);
 
@@ -362,9 +305,6 @@ export const setPlanStatus = async ({ planId, isActive, req }) => {
   return plan.toObject();
 };
 
-/**
- * List subscriptions across all companies.
- */
 export const listPlatformSubscriptions = async (query) => {
   const { page, limit, status, companyId } = query;
 

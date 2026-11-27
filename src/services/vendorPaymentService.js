@@ -173,8 +173,6 @@ const assertInvoiceBalances = (invoice) => {
   }
 };
 
-// ---------------- Record payment ----------------
-
 export const recordVendorPayment = async ({ companyId, userId, data }) => {
   assertObjectId(companyId, "company ID");
   assertUserId(userId);
@@ -389,8 +387,6 @@ export const recordVendorPayment = async ({ companyId, userId, data }) => {
   }
 };
 
-// ---------------- List payments for an invoice ----------------
-
 export const listInvoicePayments = async ({ companyId, invoiceId, query }) => {
   assertObjectId(companyId, "company ID");
   assertObjectId(invoiceId, "invoice ID");
@@ -440,8 +436,6 @@ export const listInvoicePayments = async ({ companyId, invoiceId, query }) => {
   };
 };
 
-// ---------------- List vendor payments ----------------
-
 export const listVendorPayments = async ({ companyId, query }) => {
   assertObjectId(companyId, "company ID");
 
@@ -488,8 +482,6 @@ export const listVendorPayments = async ({ companyId, query }) => {
   };
 };
 
-// ---------------- Retrieve one payment ----------------
-
 export const getVendorPayment = async ({ companyId, paymentId }) => {
   assertObjectId(companyId, "company ID");
   assertObjectId(paymentId, "payment ID");
@@ -513,8 +505,6 @@ export const getVendorPayment = async ({ companyId, paymentId }) => {
 
   return payment;
 };
-
-// ---------------- Void payment ----------------
 
 export const voidVendorPayment = async ({
   companyId,

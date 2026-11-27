@@ -14,7 +14,19 @@ export const COMPANY_PERMISSIONS = Object.freeze({
     "work-orders:write",
     "assets:read",
     "assets:write",
+    "inventory:read",
+    "inventory:write",
+    "vendors:read",
+    "vendors:write",
+    "purchase-orders:read",
+    "purchase-orders:write",
     "reports:read",
+    "audit-logs:read",
+    "notifications:read",
+    "invoices:read",
+    "invoices:write",
+    "vendor-payments:read",
+    "vendor-payments:write",
     "billing:manage",
   ],
 
@@ -33,7 +45,13 @@ export const COMPANY_PERMISSIONS = Object.freeze({
     "work-orders:write",
     "assets:read",
     "assets:write",
+    "inventory:read",
     "reports:read",
+    "audit-logs:read",
+    "notifications:read",
+    "invoices:read",
+    "invoices:write",
+    "vendor-payments:read",
   ],
 
   MANAGER: [
@@ -47,7 +65,11 @@ export const COMPANY_PERMISSIONS = Object.freeze({
     "work-orders:write",
     "assets:read",
     "assets:write",
+    "inventory:read",
     "reports:read",
+    "notifications:read",
+    "invoices:read",
+    "vendor-payments:read",
   ],
 
   TECHNICIAN: [
@@ -57,6 +79,7 @@ export const COMPANY_PERMISSIONS = Object.freeze({
     "work-orders:read",
     "work-orders:write",
     "assets:read",
+    "notifications:read",
   ],
 
   CUSTOMER: [
@@ -64,5 +87,6 @@ export const COMPANY_PERMISSIONS = Object.freeze({
     "tickets:read",
     "tickets:write",
     "work-orders:read",
+    "notifications:read",
   ],
 });

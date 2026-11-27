@@ -14,19 +14,6 @@ const getCompanyId = (req) => req.companyId || req.company?._id;
 const getUserId = (req) =>
   req.membership?.userId || req.user?.userId || req.user?._id || req.user?.id;
 
-// const requireCompanyId = (req) => {
-//   const companyId = getCompanyId(req);
-
-//   if (!companyId) {
-//     const error = new Error("Company context is missing.");
-//     error.statusCode = 403;
-//     error.code = "COMPANY_CONTEXT_REQUIRED";
-//     throw error;
-//   }
-
-//   return companyId;
-// };
-
 const requireCompanyId = (req) => {
   const companyId = req.companyId || req.company?._id;
 
@@ -53,19 +40,6 @@ const requireUserId = (req) => {
 
   return userId;
 };
-
-// const requireUserId = (req) => {
-//   const userId = getUserId(req);
-
-//   if (!userId) {
-//     const error = new Error("Authenticated user context is missing.");
-//     error.statusCode = 401;
-//     error.code = "AUTHENTICATED_USER_REQUIRED";
-//     throw error;
-//   }
-
-//   return userId;
-// };
 
 export const recordVendorPayment = async (req, res) => {
   const result = await recordVendorPaymentService({

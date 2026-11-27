@@ -80,6 +80,12 @@ const companySchema = new mongoose.Schema(
       ref: "User",
       default: null,
     },
+    onboardingSessionId: {
+      type: String,
+      default: undefined,
+      immutable: true,
+      select: false,
+    },
   },
   {
     timestamps: true,
@@ -92,6 +98,14 @@ companySchema.index({ slug: 1 }, { unique: true });
 
 // Useful when listing companies created by a user.
 companySchema.index({ createdBy: 1, createdAt: -1 });
+
+companySchema.index(
+  { onboardingSessionId: 1 },
+  {
+    unique: true,
+    sparse: true,
+  },
+);
 
 const Company = mongoose.model("Company", companySchema);
 

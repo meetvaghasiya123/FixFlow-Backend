@@ -4,6 +4,7 @@ import {
   createSubscriptionCheckout,
   verifySubscriptionCheckout,
   listBillingHistory,
+  activateFreeSubscription,
 } from "../services/subscriptionService.js";
 
 import { sendSuccess } from "../utils/apiResponse.js";
@@ -12,19 +13,61 @@ const getCompanyId = (req) =>
   req.companyId ?? req.company?._id ?? req.company?.id;
 
 const getUserId = (req) =>
+  req.onboardingUserId ??
+  req.onboardingUser?._id?.toString() ??
   req.user?.userId ??
-  req.user?._id ??
+  req.user?._id?.toString() ??
   req.user?.id ??
   req.session?.userId ??
-  req.session?.user?._id;
+  req.session?.user?._id?.toString() ??
+  req.session?.user?.id;
+
+// export const getPlans = async (req, res, next) => {
+//   try {
+//     const plans = await listActivePlans();
+
+//     const items = plans.map((plan) => ({
+//       id: String(plan._id ?? plan.id),
+//       code: plan.code,
+//       name: plan.name,
+//       description: plan.description,
+//       billingInterval: plan.billingInterval,
+//       pricePaise: plan.pricePaise,
+//       currency: plan.currency,
+//       trialDays: plan.trialDays,
+//       limits: plan.limits,
+//       features: plan.features,
+//     }));
+
+//     return sendSuccess(res, {
+//       message: "Subscription plans retrieved successfully.",
+//       data: { items },
+//     });
+//   } catch (error) {
+//     return next(error);
+//   }
+// };
 
 export const getPlans = async (req, res, next) => {
   try {
     const plans = await listActivePlans();
 
+    const items = plans.map((plan) => ({
+      id: String(plan._id),
+      code: plan.code,
+      name: plan.name,
+      description: plan.description,
+      billingInterval: plan.billingInterval,
+      pricePaise: plan.pricePaise,
+      currency: plan.currency,
+      trialDays: plan.trialDays,
+      limits: plan.limits,
+      features: plan.features,
+    }));
+
     return sendSuccess(res, {
       message: "Subscription plans retrieved successfully.",
-      data: { items: plans },
+      data: { items },
     });
   } catch (error) {
     return next(error);
@@ -69,6 +112,7 @@ export const verifyCheckout = async (req, res, next) => {
     const result = await verifySubscriptionCheckout({
       companyId: getCompanyId(req),
       ...req.validated.body,
+      userId: getUserId(req),
     });
 
     return sendSuccess(res, {
@@ -84,11 +128,27 @@ export const getBillingHistory = async (req, res, next) => {
   try {
     const result = await listBillingHistory({
       companyId: getCompanyId(req),
-      query: req.validated.query,
+      ...req.validated.query,
     });
 
     return sendSuccess(res, {
       message: "Billing history retrieved successfully.",
+      data: result,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const activateFreePlan = async (req, res, next) => {
+  try {
+    const result = await activateFreeSubscription({
+      companyId: getCompanyId(req),
+      planId: req.validated.body.planId,
+    });
+
+    return sendSuccess(res, {
+      message: "Free subscription activated successfully.",
       data: result,
     });
   } catch (error) {

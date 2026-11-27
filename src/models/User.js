@@ -42,6 +42,7 @@ const userSchema = new mongoose.Schema(
       select: false,
       default: undefined,
     },
+
     emailVerificationTokenExpiresAt: {
       type: Date,
       select: false,
@@ -53,6 +54,7 @@ const userSchema = new mongoose.Schema(
       select: false,
       default: undefined,
     },
+
     passwordResetTokenExpiresAt: {
       type: Date,
       select: false,
@@ -62,6 +64,22 @@ const userSchema = new mongoose.Schema(
     passwordChangedAt: {
       type: Date,
       default: null,
+    },
+
+    // Invitation-only password setup.
+    // Normal signup accounts retain the default false value.
+    mustChangePassword: {
+      type: Boolean,
+      default: false,
+      required: true,
+    },
+
+    // Temporary invitation password expiry.
+    // Never store the temporary password itself.
+    temporaryPasswordExpiresAt: {
+      type: Date,
+      default: null,
+      select: false,
     },
 
     platformRole: {
@@ -75,6 +93,45 @@ const userSchema = new mongoose.Schema(
     lastLoginAt: {
       type: Date,
       default: null,
+    },
+
+    preferences: {
+      language: {
+        type: String,
+        enum: ["en", "hi", "gu"],
+        default: "en",
+      },
+
+      timezone: {
+        type: String,
+        default: "Asia/Kolkata",
+        trim: true,
+        maxlength: 100,
+      },
+
+      dateFormat: {
+        type: String,
+        enum: ["DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD"],
+        default: "DD/MM/YYYY",
+      },
+
+      timeFormat: {
+        type: String,
+        enum: ["12h", "24h"],
+        default: "12h",
+      },
+
+      theme: {
+        type: String,
+        enum: ["light", "dark", "system"],
+        default: "system",
+      },
+
+      dashboardLandingPage: {
+        type: String,
+        enum: ["dashboard", "tickets", "work-orders", "assets"],
+        default: "dashboard",
+      },
     },
   },
   {

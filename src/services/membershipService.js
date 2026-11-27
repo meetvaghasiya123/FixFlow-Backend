@@ -133,8 +133,6 @@ export async function removeCompanyMember({
         throw forbidden("Admins cannot remove owners or other admins.");
       }
 
-      // Do not allow an owner to remove themselves using
-      // this endpoint. Use ownership transfer first.
       if (
         target.role === "OWNER" &&
         target.user.toString() === actorId.toString()

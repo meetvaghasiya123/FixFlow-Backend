@@ -1,19 +1,24 @@
 import AppError from "../utils/AppError.js";
 import { sendSuccess } from "../utils/apiResponse.js";
+
 import {
   createCompany,
   listMyCompanies,
   getCompanyForMember,
   selectCompanyForMember,
   listCompanyMembers,
+  updateCompanySettings,
 } from "../services/companyService.js";
+
 import {
   acceptInvitation,
+  acceptNewInvitation,
   createInvitation,
   listCompanyInvitations,
   resendCompanyInvitation,
   revokeCompanyInvitation,
 } from "../services/invitationService.js";
+
 import {
   removeCompanyMember,
   updateCompanyMemberRole,
@@ -183,6 +188,8 @@ export async function createInvitationController(req, res, next) {
   }
 }
 
+// Existing FixFlow account acceptance.
+// The user must already be authenticated.
 export async function acceptInvitationController(req, res, next) {
   try {
     if (!req.session?.userId) {
@@ -199,6 +206,29 @@ export async function acceptInvitationController(req, res, next) {
 
     return sendSuccess(res, {
       message: "Invitation accepted successfully.",
+      data: result,
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+// New FixFlow account acceptance.
+// This is a public endpoint protected by CSRF and rate limiting
+// at the route level. The invitee supplies their full name.
+export async function acceptNewInvitationController(req, res, next) {
+  try {
+    const { token, fullName } = req.validated.body;
+
+    const result = await acceptNewInvitation({
+      token,
+      fullName,
+    });
+
+    return sendSuccess(res, {
+      statusCode: 201,
+      message:
+        "Invitation accepted successfully. Sign in using your email and temporary password.",
       data: result,
     });
   } catch (error) {
@@ -287,6 +317,56 @@ export async function removeCompanyMemberController(req, res, next) {
     return sendSuccess(res, {
       message: "Company member removed successfully.",
       data: { membership: result },
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function updateCompanySettingsController(req, res, next) {
+  try {
+    const body = req.validated?.body;
+
+    if (!body) {
+      throw new AppError("Validated request body is missing.", {
+        statusCode: 400,
+        code: "INVALID_REQUEST_BODY",
+      });
+    }
+
+    const result = await updateCompanySettings({
+      companyId: req.companyId,
+      input: body,
+    });
+
+    return sendSuccess(res, {
+      message: "Workspace settings updated successfully.",
+      data: result,
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function getCurrentCompanyController(req, res, next) {
+  try {
+    const userId = req.session?.userId;
+
+    if (!userId) {
+      throw new AppError("Authentication required.", {
+        statusCode: 401,
+        code: "UNAUTHENTICATED",
+      });
+    }
+
+    const result = await getCompanyForMember({
+      userId,
+      companyId: req.companyId,
+    });
+
+    return sendSuccess(res, {
+      message: "Current workspace retrieved successfully.",
+      data: result,
     });
   } catch (error) {
     return next(error);

@@ -44,25 +44,3 @@ process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("SIGINT", () => shutdown("SIGINT"));
 
 await startServer();
-
-// import "dotenv/config";
-
-// import app from "./app.js";
-// import connectDB from "./config/database.js";
-
-// const PORT = process.env.PORT || 4000;
-
-// const startServer = async () => {
-//   try {
-//     await connectDB();
-
-//     app.listen(PORT, () => {
-//       console.log(`FixFlow backend running on port ${PORT}`);
-//     });
-//   } catch (error) {
-//     console.error("Failed to start FixFlow:", error.message);
-//     process.exit(1);
-//   }
-// };
-
-// startServer();

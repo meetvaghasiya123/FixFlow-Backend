@@ -41,3 +41,24 @@ export const loginSchema = {
     })
     .strict(),
 };
+
+// Invitation-only temporary password replacement.
+export const changeInvitationPasswordSchema = {
+  body: z
+    .object({
+      newPassword: z
+        .string()
+        .min(12, "Password must be at least 12 characters.")
+        .max(128, "Password cannot exceed 128 characters."),
+
+      confirmPassword: z
+        .string()
+        .min(12, "Confirm password must be at least 12 characters.")
+        .max(128, "Confirm password cannot exceed 128 characters."),
+    })
+    .strict()
+    .refine((data) => data.newPassword === data.confirmPassword, {
+      message: "New password and confirm password must match.",
+      path: ["confirmPassword"],
+    }),
+};

@@ -340,15 +340,10 @@ export const processRazorpayWebhook = async ({
           invoice.status = "FAILED";
           await invoice.save({ session });
 
-          // Do not downgrade an existing subscription because a new
-          // checkout or plan-change payment failed.
           subscription.lastPaymentFailureAt = new Date();
           await subscription.save({ session });
         }
       }
-
-      // Fencing check: an older worker cannot finish after its event
-      // has been reclaimed with a different token.
       const eventUpdate = await BillingWebhookEvent.updateOne(
         {
           _id: eventRecord._id,

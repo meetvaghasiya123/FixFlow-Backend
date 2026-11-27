@@ -231,3 +231,63 @@ export async function listCompanyMembers({ companyId }) {
       createdAt: membership.createdAt,
     }));
 }
+
+export async function updateCompanySettings({ companyId, input }) {
+  const company = await Company.findOne({
+    _id: companyId,
+    status: "ACTIVE",
+  });
+
+  if (!company) {
+    throw new AppError("Company not found.", {
+      statusCode: 404,
+      code: "COMPANY_NOT_FOUND",
+    });
+  }
+
+  // Only update fields explicitly provided by the client.
+  if (input.name !== undefined) {
+    company.name = input.name;
+  }
+
+  if (input.slug !== undefined) {
+    company.slug = input.slug;
+  }
+
+  if (input.timezone !== undefined) {
+    company.timezone = input.timezone;
+  }
+
+  if (input.defaultCurrency !== undefined) {
+    company.settings.defaultCurrency = input.defaultCurrency;
+  }
+
+  try {
+    await company.save();
+  } catch (error) {
+    if (error.code === 11000 && error.keyPattern?.slug) {
+      throw new AppError(
+        "This workspace URL is already in use. Choose another slug.",
+        {
+          statusCode: 409,
+          code: "COMPANY_SLUG_ALREADY_EXISTS",
+        },
+      );
+    }
+
+    throw error;
+  }
+
+  return {
+    company: {
+      id: company._id.toString(),
+      name: company.name,
+      slug: company.slug,
+      status: company.status,
+      timezone: company.timezone,
+      settings: company.settings,
+      createdAt: company.createdAt,
+      updatedAt: company.updatedAt,
+    },
+  };
+}

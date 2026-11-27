@@ -53,27 +53,23 @@ const nextPaymentNumber = async (companyId, session) => {
   return `VP-${String(counter.sequence).padStart(6, "0")}`;
 };
 
-// ---------------- Create invoice ----------------
-
 export const createSupplierInvoice = async ({ companyId, userId, data }) => {
   try {
     return await runTransaction(async (session) => {
-      const [vendor, order] = await Promise.all([
-        Vendor.findOne({
-          _id: data.vendorId,
-          company: companyId,
-          status: "ACTIVE",
-        }).session(session),
-
-        PurchaseOrder.findOne({
-          _id: data.purchaseOrderId,
-          company: companyId,
-        }).session(session),
-      ]);
+      const vendor = await Vendor.findOne({
+        _id: data.vendorId,
+        company: companyId,
+        status: "ACTIVE",
+      }).session(session);
 
       if (!vendor) {
         fail("Active vendor was not found.", 404, "VENDOR_NOT_FOUND");
       }
+
+      const order = await PurchaseOrder.findOne({
+        _id: data.purchaseOrderId,
+        company: companyId,
+      }).session(session);
 
       if (!order || String(order.vendor) !== String(vendor._id)) {
         fail(
@@ -111,13 +107,13 @@ export const createSupplierInvoice = async ({ companyId, userId, data }) => {
       for (const invoice of existingInvoices) {
         for (const line of invoice.lines) {
           const key = String(line.purchaseOrderLineId);
+
           alreadyInvoiced.set(
             key,
             (alreadyInvoiced.get(key) || 0) + line.quantity,
           );
         }
       }
-
       const invoiceLines = data.lines.map((input) => {
         const orderLine = orderLines.get(String(input.purchaseOrderLineId));
 
@@ -130,7 +126,9 @@ export const createSupplierInvoice = async ({ companyId, userId, data }) => {
         }
 
         const received = Number(orderLine.receivedQuantity || 0);
+
         const invoiced = alreadyInvoiced.get(String(orderLine._id)) || 0;
+
         const availableToInvoice = received - invoiced;
 
         if (input.quantity > availableToInvoice + 1e-9) {
@@ -144,7 +142,11 @@ export const createSupplierInvoice = async ({ companyId, userId, data }) => {
         const unitCost = roundMoney(input.unitCost);
         const lineTotal = roundMoney(input.quantity * unitCost);
 
-        if (!Number.isFinite(lineTotal)) {
+        if (
+          !Number.isFinite(unitCost) ||
+          !Number.isFinite(lineTotal) ||
+          unitCost < 0
+        ) {
           fail("Invoice amount is invalid.", 400, "INVALID_INVOICE_AMOUNT");
         }
 
@@ -162,14 +164,18 @@ export const createSupplierInvoice = async ({ companyId, userId, data }) => {
       const subtotal = roundMoney(
         invoiceLines.reduce((sum, line) => sum + line.lineTotal, 0),
       );
+
       const taxAmount = roundMoney(data.taxAmount || 0);
       const shippingAmount = roundMoney(data.shippingAmount || 0);
+
       const totalAmount = roundMoney(subtotal + taxAmount + shippingAmount);
 
       if (
         ![subtotal, taxAmount, shippingAmount, totalAmount].every(
           Number.isFinite,
-        )
+        ) ||
+        taxAmount < 0 ||
+        shippingAmount < 0
       ) {
         fail("Invoice amount is invalid.", 400, "INVALID_INVOICE_AMOUNT");
       }
@@ -191,19 +197,27 @@ export const createSupplierInvoice = async ({ companyId, userId, data }) => {
             company: companyId,
             vendor: vendor._id,
             purchaseOrder: order._id,
+
             invoiceNumber: data.invoiceNumber.trim(),
             currency: order.currency || "INR",
+
             invoiceDate,
             dueDate,
+
             lines: invoiceLines,
+
             subtotal,
             taxAmount,
             shippingAmount,
             totalAmount,
+
             amountPaid: 0,
             balanceDue: totalAmount,
+
             status: "DRAFT",
+
             notes: data.notes || "",
+
             createdBy: userId,
             updatedBy: userId,
           },
@@ -225,8 +239,6 @@ export const createSupplierInvoice = async ({ companyId, userId, data }) => {
     throw error;
   }
 };
-
-// ---------------- List and retrieve ----------------
 
 export const listSupplierInvoices = async ({ companyId, query }) => {
   const { page, limit, status, vendorId, purchaseOrderId, overdueOnly } = query;
@@ -282,8 +294,6 @@ export const getSupplierInvoice = async ({ companyId, invoiceId }) => {
 
   return invoice;
 };
-
-// ---------------- Post and void ----------------
 
 export const postSupplierInvoice = async ({ companyId, userId, invoiceId }) => {
   return runTransaction(async (session) => {
@@ -344,8 +354,6 @@ export const voidSupplierInvoice = async ({
     return invoice;
   });
 };
-
-// ---------------- Payments ----------------
 
 export const recordVendorPayment = async ({
   companyId,

@@ -96,6 +96,38 @@ const assertPositiveQuantity = (quantity, fieldName = "quantity") => {
   }
 };
 
+const DISCRETE_INVENTORY_UNITS = new Set(["PIECE", "PACK", "SET"]);
+
+const assertInventoryQuantity = (quantity, unit, fieldName = "quantity") => {
+  assertPositiveQuantity(quantity, fieldName);
+
+  if (DISCRETE_INVENTORY_UNITS.has(unit)) {
+    if (!Number.isInteger(quantity)) {
+      fail(
+        `${fieldName} must be a whole number for ${unit} items.`,
+        400,
+        "INVALID_DISCRETE_QUANTITY",
+      );
+    }
+
+    return;
+  }
+
+  const scaledValue = quantity * 1000;
+  const roundedValue = Math.round(scaledValue);
+
+  if (
+    !Number.isSafeInteger(roundedValue) ||
+    Math.abs(scaledValue - roundedValue) >= 1e-7
+  ) {
+    fail(
+      `${fieldName} can have at most three decimal places.`,
+      400,
+      "INVALID_QUANTITY_PRECISION",
+    );
+  }
+};
+
 const assertMoney = (value, fieldName, { optional = false } = {}) => {
   if (optional && value === undefined) return;
 
@@ -189,8 +221,6 @@ const toPagination = (page, limit, total) => ({
   total,
   totalPages: Math.ceil(total / limit),
 });
-
-// ---------------- Vendor management ----------------
 
 export const createVendor = async ({ companyId, userId, data }) => {
   assertUserId(userId);
@@ -325,8 +355,6 @@ export const updateVendor = async ({ companyId, userId, vendorId, data }) => {
   }
 };
 
-// ---------------- Purchase order creation and queries ----------------
-
 export const createPurchaseOrder = async ({ companyId, userId, data }) => {
   assertUserId(userId);
   assertCompanyId(companyId);
@@ -362,7 +390,7 @@ export const createPurchaseOrder = async ({ companyId, userId, data }) => {
 
       const itemIds = data.items.map((line) => {
         assertId(line.itemId, "inventory item ID");
-        assertPositiveQuantity(line.quantity, "Ordered quantity");
+        // assertPositiveQuantity(line.quantity, "Ordered quantity");
         assertMoney(line.unitCost, "Unit cost");
 
         return String(line.itemId);
@@ -396,6 +424,7 @@ export const createPurchaseOrder = async ({ companyId, userId, data }) => {
 
       const lines = data.items.map((line) => {
         const item = itemById.get(String(line.itemId));
+        assertInventoryQuantity(line.quantity, item.unit, "Ordered quantity");
         const unitCost = roundMoney(line.unitCost);
         const lineTotal = roundMoney(line.quantity * unitCost);
 
@@ -550,10 +579,6 @@ export const getPurchaseOrder = async ({ companyId, purchaseOrderId }) => {
   return order;
 };
 
-// ---------------- Purchase order workflow ----------------
-
-// Conditional updates ensure the order is still in the expected state
-// at the moment the transition is committed.
 const transitionPurchaseOrder = async ({
   companyId,
   userId,
@@ -719,8 +744,6 @@ export const cancelPurchaseOrder = async ({
   return updated;
 };
 
-// ---------------- Receiving goods ----------------
-
 export const receivePurchaseOrder = async ({
   companyId,
   userId,
@@ -742,7 +765,8 @@ export const receivePurchaseOrder = async ({
 
   for (const receivedLine of data.items) {
     assertId(receivedLine.purchaseOrderLineId, "purchase-order line ID");
-    assertPositiveQuantity(receivedLine.quantityReceived, "Received quantity");
+
+    // assertPositiveQuantity(receivedLine.quantityReceived, "Received quantity");
 
     const lineId = String(receivedLine.purchaseOrderLineId);
 
@@ -783,12 +807,29 @@ export const receivePurchaseOrder = async ({
 
       for (const receivedLine of data.items) {
         const line = lineById.get(String(receivedLine.purchaseOrderLineId));
+        assertInventoryQuantity(
+          receivedLine.quantityReceived,
+          line.unit,
+          "Received quantity",
+        );
 
         if (!line) {
           fail(
             "A receipt line does not belong to this purchase order.",
             400,
             "PURCHASE_ORDER_LINE_INVALID",
+          );
+        }
+
+        if (
+          typeof data.receiptNumber !== "string" ||
+          !data.receiptNumber.trim() ||
+          data.receiptNumber.trim().length > 100
+        ) {
+          fail(
+            "A valid receipt number is required (maximum 100 characters).",
+            400,
+            "INVALID_RECEIPT_NUMBER",
           );
         }
 
@@ -811,12 +852,14 @@ export const receivePurchaseOrder = async ({
         });
       }
 
+      // Create receipt record.
       const [receipt] = await PurchaseOrderReceipt.create(
         [
           {
             company: companyId,
             purchaseOrder: order._id,
-            receiptNumber: data.receiptNumber,
+            // receiptNumber: data.receiptNumber,
+            receiptNumber: data.receiptNumber.trim(),
             deliveryReference: data.deliveryReference || "",
             notes: data.notes || "",
             receivedBy: userId,
@@ -830,9 +873,8 @@ export const receivePurchaseOrder = async ({
         { session },
       );
 
+      // Update inventory stock and create stock movement records.
       for (const { line, quantity } of receiptLines) {
-        // $inc and the transaction protect the stock update from being
-        // silently overwritten by a concurrent stock modification.
         const item = await InventoryItem.findOneAndUpdate(
           {
             _id: line.item,
@@ -840,11 +882,15 @@ export const receivePurchaseOrder = async ({
             status: "ACTIVE",
           },
           {
-            $inc: { quantityOnHand: quantity },
-            $set: { updatedBy: userId },
+            $inc: {
+              quantityOnHand: quantity,
+            },
+            $set: {
+              updatedBy: userId,
+            },
           },
           {
-            new: true,
+            returnDocument: "after",
             session,
             runValidators: true,
           },
@@ -877,23 +923,87 @@ export const receivePurchaseOrder = async ({
           ],
           { session },
         );
+      }
 
+      // Calculate the expected received quantities.
+      const quantityByLineId = new Map(
+        receiptLines.map(({ line, quantity }) => [String(line._id), quantity]),
+      );
+
+      const fullyReceived = order.items.every((line) => {
+        const additionalQuantity = quantityByLineId.get(String(line._id)) || 0;
+
+        return (
+          line.receivedQuantity + additionalQuantity >=
+          line.orderedQuantity - 1e-9
+        );
+      });
+
+      const nextStatus = fullyReceived ? "RECEIVED" : "PARTIALLY_RECEIVED";
+
+      // Build a targeted update for received quantities only.
+      const increments = {};
+      const arrayFilters = [];
+
+      receiptLines.forEach(({ line, quantity }, index) => {
+        const identifier = `receiptLine${index}`;
+
+        increments[`items.$[${identifier}].receivedQuantity`] = quantity;
+
+        arrayFilters.push({
+          [`${identifier}._id`]: line._id,
+        });
+      });
+
+      const updateFields = {
+        status: nextStatus,
+        updatedBy: userId,
+      };
+
+      if (fullyReceived) {
+        updateFields.receivedAt = new Date();
+      }
+
+      // Do not use order.save() here.
+      // Only update the mutable purchase-order fields.
+      const orderUpdate = await PurchaseOrder.updateOne(
+        {
+          _id: order._id,
+          company: companyId,
+          status: {
+            $in: ["ORDERED", "PARTIALLY_RECEIVED"],
+          },
+        },
+        {
+          $inc: increments,
+          $set: updateFields,
+        },
+        {
+          session,
+          arrayFilters,
+          runValidators: true,
+        },
+      );
+
+      if (orderUpdate.matchedCount !== 1) {
+        fail(
+          "Purchase order could not be updated. Please try again.",
+          409,
+          "PURCHASE_ORDER_UPDATE_FAILED",
+        );
+      }
+
+      // Keep the returned in-memory document synchronized.
+      for (const { line, quantity } of receiptLines) {
         line.receivedQuantity += quantity;
       }
 
-      const fullyReceived = order.items.every(
-        (line) => line.receivedQuantity >= line.orderedQuantity - 1e-9,
-      );
-
-      order.status = fullyReceived ? "RECEIVED" : "PARTIALLY_RECEIVED";
-
-      if (fullyReceived) {
-        order.receivedAt = new Date();
-      }
-
+      order.status = nextStatus;
       order.updatedBy = userId;
 
-      await order.save({ session });
+      if (fullyReceived) {
+        order.receivedAt = updateFields.receivedAt;
+      }
 
       return {
         purchaseOrder: order,
@@ -953,655 +1063,3 @@ export const listPurchaseOrderReceipts = async ({
     pagination: toPagination(query.page, query.limit, total),
   };
 };
-
-// import mongoose from "mongoose";
-
-// import Vendor from "../models/Vendor.js";
-// import PurchaseOrder from "../models/PurchaseOrder.js";
-// import PurchaseOrderCounter from "../models/PurchaseOrderCounter.js";
-// import PurchaseOrderReceipt from "../models/PurchaseOrderReceipt.js";
-// import InventoryItem from "../models/InventoryItem.js";
-// import InventoryMovement from "../models/InventoryMovement.js";
-
-// import AppError from "../utils/AppError.js";
-
-// const fail = (message, statusCode, code) => {
-//   throw new AppError(message, { statusCode, code });
-// };
-
-// const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-// const roundMoney = (value) => Math.round((value + Number.EPSILON) * 100) / 100;
-
-// const runTransaction = async (callback) => {
-//   const session = await mongoose.startSession();
-
-//   try {
-//     let result;
-
-//     await session.withTransaction(async () => {
-//       result = await callback(session);
-//     });
-
-//     return result;
-//   } finally {
-//     await session.endSession();
-//   }
-// };
-
-// const nextOrderNumber = async (companyId, session) => {
-//   const counter = await PurchaseOrderCounter.findOneAndUpdate(
-//     { company: companyId },
-//     { $inc: { sequence: 1 } },
-//     { new: true, upsert: true, session },
-//   );
-
-//   return `PO-${String(counter.sequence).padStart(6, "0")}`;
-// };
-
-// const requireVendor = async (companyId, vendorId, session, active = true) => {
-//   const filter = { _id: vendorId, company: companyId };
-
-//   if (active) filter.status = "ACTIVE";
-
-//   const vendor = await Vendor.findOne(filter).session(session || null);
-
-//   if (!vendor) {
-//     fail(
-//       active ? "Active vendor was not found." : "Vendor was not found.",
-//       404,
-//       "VENDOR_NOT_FOUND",
-//     );
-//   }
-
-//   return vendor;
-// };
-
-// const requirePurchaseOrder = async (companyId, purchaseOrderId, session) => {
-//   const order = await PurchaseOrder.findOne({
-//     _id: purchaseOrderId,
-//     company: companyId,
-//   }).session(session || null);
-
-//   if (!order) {
-//     fail("Purchase order was not found.", 404, "PURCHASE_ORDER_NOT_FOUND");
-//   }
-
-//   return order;
-// };
-
-// // ---------------- Vendor management ----------------
-
-// export const createVendor = async ({ companyId, userId, data }) => {
-//   try {
-//     return await Vendor.create({
-//       ...data,
-//       company: companyId,
-//       createdBy: userId,
-//       updatedBy: userId,
-//     });
-//   } catch (error) {
-//     if (error?.code === 11000) {
-//       fail(
-//         "A vendor with this code already exists in your company.",
-//         409,
-//         "VENDOR_CODE_ALREADY_EXISTS",
-//       );
-//     }
-
-//     throw error;
-//   }
-// };
-
-// export const listVendors = async ({ companyId, query }) => {
-//   const { page, limit, search, status } = query;
-
-//   const filter = { company: companyId };
-
-//   if (status) filter.status = status;
-
-//   if (search) {
-//     const pattern = new RegExp(escapeRegex(search), "i");
-//     filter.$or = [
-//       { name: pattern },
-//       { code: pattern },
-//       { email: pattern },
-//       { contactPerson: pattern },
-//     ];
-//   }
-
-//   const [vendors, total] = await Promise.all([
-//     Vendor.find(filter)
-//       .sort({ name: 1, _id: 1 })
-//       .skip((page - 1) * limit)
-//       .limit(limit)
-//       .lean(),
-//     Vendor.countDocuments(filter),
-//   ]);
-
-//   return {
-//     vendors,
-//     pagination: {
-//       page,
-//       limit,
-//       total,
-//       totalPages: Math.ceil(total / limit),
-//     },
-//   };
-// };
-
-// export const getVendor = async ({ companyId, vendorId }) => {
-//   const vendor = await Vendor.findOne({
-//     _id: vendorId,
-//     company: companyId,
-//   }).lean();
-
-//   if (!vendor) fail("Vendor was not found.", 404, "VENDOR_NOT_FOUND");
-
-//   return vendor;
-// };
-
-// export const updateVendor = async ({ companyId, userId, vendorId, data }) => {
-//   const vendor = await Vendor.findOneAndUpdate(
-//     { _id: vendorId, company: companyId },
-//     { $set: { ...data, updatedBy: userId } },
-//     { new: true, runValidators: true },
-//   );
-
-//   if (!vendor) fail("Vendor was not found.", 404, "VENDOR_NOT_FOUND");
-
-//   return vendor;
-// };
-
-// // ---------------- Purchase order creation and queries ----------------
-
-// export const createPurchaseOrder = async ({ companyId, userId, data }) => {
-//   try {
-//     return await runTransaction(async (session) => {
-//       await requireVendor(companyId, data.vendorId, session);
-
-//       const itemIds = data.items.map((line) => line.itemId);
-
-//       const inventoryItems = await InventoryItem.find({
-//         _id: { $in: itemIds },
-//         company: companyId,
-//         status: "ACTIVE",
-//       }).session(session);
-
-//       if (inventoryItems.length !== itemIds.length) {
-//         fail(
-//           "One or more inventory items were not found or are archived.",
-//           400,
-//           "PURCHASE_ORDER_ITEM_INVALID",
-//         );
-//       }
-
-//       const itemById = new Map(
-//         inventoryItems.map((item) => [String(item._id), item]),
-//       );
-
-//       const lines = data.items.map((line) => {
-//         const item = itemById.get(String(line.itemId));
-//         const unitCost = roundMoney(line.unitCost);
-//         const lineTotal = roundMoney(line.quantity * unitCost);
-
-//         if (!Number.isFinite(lineTotal)) {
-//           fail(
-//             "Purchase order amount is invalid.",
-//             400,
-//             "INVALID_ORDER_AMOUNT",
-//           );
-//         }
-
-//         return {
-//           item: item._id,
-//           sku: item.sku,
-//           itemName: item.name,
-//           unit: item.unit,
-//           orderedQuantity: line.quantity,
-//           receivedQuantity: 0,
-//           unitCost,
-//           lineTotal,
-//         };
-//       });
-
-//       const subtotal = roundMoney(
-//         lines.reduce((sum, line) => sum + line.lineTotal, 0),
-//       );
-//       const taxAmount = roundMoney(data.taxAmount ?? 0);
-//       const shippingAmount = roundMoney(data.shippingAmount ?? 0);
-//       const totalAmount = roundMoney(subtotal + taxAmount + shippingAmount);
-
-//       if (
-//         ![subtotal, taxAmount, shippingAmount, totalAmount].every(
-//           Number.isFinite,
-//         )
-//       ) {
-//         fail("Purchase order amount is invalid.", 400, "INVALID_ORDER_AMOUNT");
-//       }
-
-//       const orderNumber = await nextOrderNumber(companyId, session);
-
-//       const [order] = await PurchaseOrder.create(
-//         [
-//           {
-//             company: companyId,
-//             orderNumber,
-//             vendor: data.vendorId,
-//             items: lines,
-//             currency: (data.currency || "INR").toUpperCase(),
-//             subtotal,
-//             taxAmount,
-//             shippingAmount,
-//             totalAmount,
-//             expectedDeliveryAt: data.expectedDeliveryAt
-//               ? new Date(data.expectedDeliveryAt)
-//               : undefined,
-//             notes: data.notes || "",
-//             createdBy: userId,
-//             updatedBy: userId,
-//             status: "DRAFT",
-//           },
-//         ],
-//         { session },
-//       );
-
-//       return order;
-//     });
-//   } catch (error) {
-//     if (error?.code === 11000) {
-//       fail(
-//         "A purchase order number already exists. Please retry.",
-//         409,
-//         "PURCHASE_ORDER_NUMBER_CONFLICT",
-//       );
-//     }
-
-//     throw error;
-//   }
-// };
-
-// export const listPurchaseOrders = async ({ companyId, query }) => {
-//   const { page, limit, status, vendorId, search } = query;
-
-//   const filter = { company: companyId };
-
-//   if (status) filter.status = status;
-//   if (vendorId) filter.vendor = vendorId;
-
-//   if (search) {
-//     filter.orderNumber = new RegExp(escapeRegex(search), "i");
-//   }
-
-//   const [orders, total] = await Promise.all([
-//     PurchaseOrder.find(filter)
-//       .sort({ createdAt: -1, _id: -1 })
-//       .skip((page - 1) * limit)
-//       .limit(limit)
-//       .populate("vendor", "name code email")
-//       .populate("createdBy", "fullName email")
-//       .lean(),
-//     PurchaseOrder.countDocuments(filter),
-//   ]);
-
-//   return {
-//     orders,
-//     pagination: {
-//       page,
-//       limit,
-//       total,
-//       totalPages: Math.ceil(total / limit),
-//     },
-//   };
-// };
-
-// export const getPurchaseOrder = async ({ companyId, purchaseOrderId }) => {
-//   const order = await PurchaseOrder.findOne({
-//     _id: purchaseOrderId,
-//     company: companyId,
-//   })
-//     .populate("vendor", "name code email phone contactPerson address")
-//     .populate("createdBy", "fullName email")
-//     .populate("submittedBy", "fullName email")
-//     .populate("approvedBy", "fullName email")
-//     .populate("updatedBy", "fullName email")
-//     .lean();
-
-//   if (!order) {
-//     fail("Purchase order was not found.", 404, "PURCHASE_ORDER_NOT_FOUND");
-//   }
-
-//   return order;
-// };
-
-// // ---------------- Purchase order workflow ----------------
-
-// export const submitPurchaseOrder = async ({
-//   companyId,
-//   userId,
-//   purchaseOrderId,
-// }) => {
-//   return runTransaction(async (session) => {
-//     const order = await requirePurchaseOrder(
-//       companyId,
-//       purchaseOrderId,
-//       session,
-//     );
-
-//     if (order.status !== "DRAFT") {
-//       fail(
-//         "Only draft purchase orders can be submitted.",
-//         409,
-//         "PURCHASE_ORDER_INVALID_TRANSITION",
-//       );
-//     }
-
-//     order.status = "SUBMITTED";
-//     order.submittedBy = userId;
-//     order.submittedAt = new Date();
-//     order.updatedBy = userId;
-
-//     await order.save({ session });
-//     return order;
-//   });
-// };
-
-// export const approvePurchaseOrder = async ({
-//   companyId,
-//   userId,
-//   purchaseOrderId,
-// }) => {
-//   return runTransaction(async (session) => {
-//     const order = await requirePurchaseOrder(
-//       companyId,
-//       purchaseOrderId,
-//       session,
-//     );
-
-//     if (order.status !== "SUBMITTED") {
-//       fail(
-//         "Only submitted purchase orders can be approved.",
-//         409,
-//         "PURCHASE_ORDER_INVALID_TRANSITION",
-//       );
-//     }
-
-//     order.status = "APPROVED";
-//     order.approvedBy = userId;
-//     order.approvedAt = new Date();
-//     order.updatedBy = userId;
-
-//     await order.save({ session });
-//     return order;
-//   });
-// };
-
-// export const markPurchaseOrderOrdered = async ({
-//   companyId,
-//   userId,
-//   purchaseOrderId,
-// }) => {
-//   return runTransaction(async (session) => {
-//     const order = await requirePurchaseOrder(
-//       companyId,
-//       purchaseOrderId,
-//       session,
-//     );
-
-//     if (order.status !== "APPROVED") {
-//       fail(
-//         "Only approved purchase orders can be marked as ordered.",
-//         409,
-//         "PURCHASE_ORDER_INVALID_TRANSITION",
-//       );
-//     }
-
-//     order.status = "ORDERED";
-//     order.orderedAt = new Date();
-//     order.updatedBy = userId;
-
-//     await order.save({ session });
-//     return order;
-//   });
-// };
-
-// export const cancelPurchaseOrder = async ({
-//   companyId,
-//   userId,
-//   purchaseOrderId,
-//   reason,
-// }) => {
-//   return runTransaction(async (session) => {
-//     const order = await requirePurchaseOrder(
-//       companyId,
-//       purchaseOrderId,
-//       session,
-//     );
-
-//     if (!["DRAFT", "SUBMITTED", "APPROVED", "ORDERED"].includes(order.status)) {
-//       fail(
-//         "This purchase order cannot be cancelled in its current state.",
-//         409,
-//         "PURCHASE_ORDER_INVALID_TRANSITION",
-//       );
-//     }
-
-//     if (order.items.some((line) => line.receivedQuantity > 0)) {
-//       fail(
-//         "A purchase order with received goods cannot be cancelled.",
-//         409,
-//         "PURCHASE_ORDER_HAS_RECEIPTS",
-//       );
-//     }
-
-//     order.status = "CANCELLED";
-//     order.cancelledBy = userId;
-//     order.cancelledAt = new Date();
-//     order.cancellationReason = reason;
-//     order.updatedBy = userId;
-
-//     await order.save({ session });
-//     return order;
-//   });
-// };
-
-// // ---------------- Receiving goods ----------------
-
-// export const receivePurchaseOrder = async ({
-//   companyId,
-//   userId,
-//   purchaseOrderId,
-//   data,
-// }) => {
-//   try {
-//     return await runTransaction(async (session) => {
-//       const order = await requirePurchaseOrder(
-//         companyId,
-//         purchaseOrderId,
-//         session,
-//       );
-
-//       if (!["ORDERED", "PARTIALLY_RECEIVED"].includes(order.status)) {
-//         fail(
-//           "Goods can only be received for an ordered purchase order.",
-//           409,
-//           "PURCHASE_ORDER_NOT_RECEIVABLE",
-//         );
-//       }
-
-//       const lineById = new Map(
-//         order.items.map((line) => [String(line._id), line]),
-//       );
-
-//       const receiptLines = [];
-
-//       for (const receivedLine of data.items) {
-//         const line = lineById.get(String(receivedLine.purchaseOrderLineId));
-
-//         if (!line) {
-//           fail(
-//             "A receipt line does not belong to this purchase order.",
-//             400,
-//             "PURCHASE_ORDER_LINE_INVALID",
-//           );
-//         }
-
-//         const remaining = line.orderedQuantity - line.receivedQuantity;
-
-//         if (receivedLine.quantityReceived > remaining + 1e-9) {
-//           fail(
-//             `Received quantity exceeds the remaining quantity for ${line.sku}.`,
-//             409,
-//             "RECEIVED_QUANTITY_EXCEEDS_ORDER",
-//           );
-//         }
-
-//         receiptLines.push({
-//           line,
-//           quantity: receivedLine.quantityReceived,
-//         });
-//       }
-
-//       // Insert the receipt before updating stock. All operations are in one transaction.
-//       const [receipt] = await PurchaseOrderReceipt.create(
-//         [
-//           {
-//             company: companyId,
-//             purchaseOrder: order._id,
-//             receiptNumber: data.receiptNumber,
-//             deliveryReference: data.deliveryReference || "",
-//             notes: data.notes || "",
-//             receivedBy: userId,
-//             lines: receiptLines.map(({ line, quantity }) => ({
-//               purchaseOrderLineId: line._id,
-//               item: line.item,
-//               quantityReceived: quantity,
-//             })),
-//           },
-//         ],
-//         { session },
-//       );
-
-//       for (const { line, quantity } of receiptLines) {
-//         const item = await InventoryItem.findOneAndUpdate(
-//           {
-//             _id: line.item,
-//             company: companyId,
-//             status: "ACTIVE",
-//           },
-//           {
-//             $inc: { quantityOnHand: quantity },
-//             $set: { updatedBy: userId },
-//           },
-//           {
-//             new: true,
-//             session,
-//             runValidators: true,
-//           },
-//         );
-
-//         if (!item) {
-//           fail(
-//             `Inventory item ${line.sku} is missing or archived.`,
-//             409,
-//             "RECEIPT_INVENTORY_ITEM_UNAVAILABLE",
-//           );
-//         }
-
-//         const quantityAfter = item.quantityOnHand;
-//         const quantityBefore = quantityAfter - quantity;
-
-//         await InventoryMovement.create(
-//           [
-//             {
-//               company: companyId,
-//               item: line.item,
-//               type: "RECEIPT",
-//               quantity,
-//               quantityBefore,
-//               quantityAfter,
-//               reference: receipt.receiptNumber,
-//               notes: `Received against purchase order ${order.orderNumber}.`,
-//               performedBy: userId,
-//             },
-//           ],
-//           { session },
-//         );
-
-//         line.receivedQuantity += quantity;
-//       }
-
-//       const fullyReceived = order.items.every(
-//         (line) => line.receivedQuantity >= line.orderedQuantity - 1e-9,
-//       );
-
-//       order.status = fullyReceived ? "RECEIVED" : "PARTIALLY_RECEIVED";
-
-//       if (fullyReceived) {
-//         order.receivedAt = new Date();
-//       }
-
-//       order.updatedBy = userId;
-
-//       await order.save({ session });
-
-//       return {
-//         purchaseOrder: order,
-//         receipt,
-//       };
-//     });
-//   } catch (error) {
-//     if (error?.code === 11000) {
-//       fail(
-//         "This receipt number already exists for your company.",
-//         409,
-//         "PURCHASE_RECEIPT_ALREADY_EXISTS",
-//       );
-//     }
-
-//     throw error;
-//   }
-// };
-
-// export const listPurchaseOrderReceipts = async ({
-//   companyId,
-//   purchaseOrderId,
-//   query,
-// }) => {
-//   const order = await PurchaseOrder.findOne({
-//     _id: purchaseOrderId,
-//     company: companyId,
-//   })
-//     .select("_id orderNumber")
-//     .lean();
-
-//   if (!order) {
-//     fail("Purchase order was not found.", 404, "PURCHASE_ORDER_NOT_FOUND");
-//   }
-
-//   const filter = {
-//     company: companyId,
-//     purchaseOrder: order._id,
-//   };
-
-//   const [receipts, total] = await Promise.all([
-//     PurchaseOrderReceipt.find(filter)
-//       .sort({ createdAt: -1, _id: -1 })
-//       .skip((query.page - 1) * query.limit)
-//       .limit(query.limit)
-//       .populate("receivedBy", "fullName email")
-//       .lean(),
-//     PurchaseOrderReceipt.countDocuments(filter),
-//   ]);
-
-//   return {
-//     order,
-//     receipts,
-//     pagination: {
-//       page: query.page,
-//       limit: query.limit,
-//       total,
-//       totalPages: Math.ceil(total / query.limit),
-//     },
-//   };
-// };

@@ -13,6 +13,12 @@ import {
   updatePlanSchema,
   planStatusSchema,
   subscriptionListQuerySchema,
+  adminSupportListQuerySchema,
+  supportTicketParamsSchema,
+  supportAdminReplySchema,
+  supportTicketPrioritySchema,
+  supportTicketAssignmentSchema,
+  supportTicketStatusSchema,
 } from "../validators/platformAdminValidator.js";
 
 import {
@@ -26,6 +32,13 @@ import {
   patchPlan,
   patchPlanStatus,
   getSubscriptions,
+  getSupportDashboard,
+  getSupportTickets,
+  getSupportTicket,
+  postSupportTicketReply,
+  patchSupportTicketPriority,
+  patchSupportTicketAssignment,
+  patchSupportTicketStatus,
 } from "../controllers/platformAdminController.js";
 
 const platformAdminRouter = express.Router();
@@ -102,6 +115,65 @@ platformAdminRouter.get(
   "/subscriptions",
   validateRequest({ query: subscriptionListQuerySchema }),
   getSubscriptions,
+);
+
+// Platform support management
+
+// Support overview
+platformAdminRouter.get("/support-tickets/overview", getSupportDashboard);
+
+// List support requests
+platformAdminRouter.get(
+  "/support-tickets",
+  validateRequest({ query: adminSupportListQuerySchema }),
+  getSupportTickets,
+);
+
+// Support request details
+platformAdminRouter.get(
+  "/support-tickets/:ticketId",
+  validateRequest({ params: supportTicketParamsSchema }),
+  getSupportTicket,
+);
+
+// Reply to a support request
+platformAdminRouter.post(
+  "/support-tickets/:ticketId/replies",
+  validateRequest({
+    params: supportTicketParamsSchema,
+    body: supportAdminReplySchema,
+  }),
+  postSupportTicketReply,
+);
+
+// Update support request status
+platformAdminRouter.patch(
+  "/support-tickets/:ticketId/status",
+  validateRequest({
+    params: supportTicketParamsSchema,
+    body: supportTicketStatusSchema,
+  }),
+  patchSupportTicketStatus,
+);
+
+// Update support request priority
+platformAdminRouter.patch(
+  "/support-tickets/:ticketId/priority",
+  validateRequest({
+    params: supportTicketParamsSchema,
+    body: supportTicketPrioritySchema,
+  }),
+  patchSupportTicketPriority,
+);
+
+// Assign or unassign a platform administrator
+platformAdminRouter.patch(
+  "/support-tickets/:ticketId/assign",
+  validateRequest({
+    params: supportTicketParamsSchema,
+    body: supportTicketAssignmentSchema,
+  }),
+  patchSupportTicketAssignment,
 );
 
 export default platformAdminRouter;
