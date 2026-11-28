@@ -79,9 +79,32 @@ const getEligibleMemberships = async (userId) => {
   return memberships.filter((membership) => membership.company);
 };
 
-export function getCsrfToken(req, res, next) {
+// export function getCsrfToken(req, res, next) {
+//   try {
+//     const csrfToken = generateToken(req);
+
+//     return res.status(200).json({
+//       success: true,
+//       message: "CSRF token generated successfully.",
+//       data: { csrfToken },
+//       meta: {
+//         requestId: res.getHeader("X-Request-Id"),
+//       },
+//     });
+//   } catch (error) {
+//     return next(error);
+//   }
+// }
+
+export async function getCsrfToken(req, res, next) {
   try {
     const csrfToken = generateToken(req);
+
+    // Explicitly persist the CSRF secret in the session store.
+    await saveSession(req.session);
+
+    // Prevent caching of session-specific CSRF tokens.
+    res.setHeader("Cache-Control", "no-store, private");
 
     return res.status(200).json({
       success: true,
