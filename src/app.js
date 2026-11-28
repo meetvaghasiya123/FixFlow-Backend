@@ -37,7 +37,14 @@ import profileRouter from "./routes/profileRoutes.js";
 import onboardingRouter from "./routes/onboardingRouter.js";
 import onboardingSubscriptionRouter from "./routes/onboardingSubscriptionRouter.js";
 
+// const app = express();
+
+// app.set("json spaces", env.NODE_ENV === "development" ? 2 : 0);
+
 const app = express();
+
+// Trust Vercel's reverse proxy for HTTPS detection.
+app.set("trust proxy", 1);
 
 app.set("json spaces", env.NODE_ENV === "development" ? 2 : 0);
 
