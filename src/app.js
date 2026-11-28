@@ -36,6 +36,7 @@ import supportRouter from "./routes/supportTicketRoutes.js";
 import profileRouter from "./routes/profileRoutes.js";
 import onboardingRouter from "./routes/onboardingRouter.js";
 import onboardingSubscriptionRouter from "./routes/onboardingSubscriptionRouter.js";
+import { connectDatabase } from "./config/database.js";
 
 // const app = express();
 
@@ -64,6 +65,20 @@ app.use(
     credentials: true,
   }),
 );
+
+app.use(async (req, res, next) => {
+  // Keep liveness and readiness checks independent of DB connection.
+  if (req.path === "/api/v1/health" || req.path === "/api/v1/ready") {
+    return next();
+  }
+
+  try {
+    await connectDatabase();
+    return next();
+  } catch (error) {
+    return next(error);
+  }
+});
 
 app.use("/api/v1/billing-webhooks", billingWebhookRouter);
 
